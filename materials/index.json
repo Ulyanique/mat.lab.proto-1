@@ -240,6 +240,26 @@
     "category": "Огонь и уголь"
   },
   {
+    "id": "fire_gas_blue",
+    "name": "Газ голубой",
+    "category": "Огонь и уголь"
+  },
+  {
+    "id": "fire_gas_green",
+    "name": "Газ зелёный",
+    "category": "Огонь и уголь"
+  },
+  {
+    "id": "fire_gas_purple",
+    "name": "Газ фиолетовый",
+    "category": "Огонь и уголь"
+  },
+  {
+    "id": "fire_flame_red",
+    "name": "Пламя красное",
+    "category": "Огонь и уголь"
+  },
+  {
     "id": "organic_leather",
     "name": "Кожа",
     "category": "Органика"

@@ -151,4 +151,71 @@ const snow = (): MaterialDoc => {
   return g.out({ color, roughness: g.levels(sp, 0, 1, 1, "rough", { outMin: 0.88, outMax: 0.1 }), height });
 };
 
-export const organicPresets: (() => MaterialDoc)[] = [lava, coal, embers, leather, cork, bark, moss, soil, snow];
+// ---------- Пламя (Фаза 2): один механизм time→uvOffset, разные палитры/турбулентность ----------
+// Газ — ламинарный (слабый warp, быстрый поток, белое ядро); красное — турбулентное
+// с дыханием (тот же фазовый пульс, что у лавы). На t=0 кадр статичен.
+
+type FlameOpts = { speed: number; warp: number; bodyScale: number; seed: number };
+
+const gasFlame = (id: string, name: string, palette: [number, string][], o: FlameOpts): MaterialDoc => {
+  const g = new Mat(id, name, "Огонь и уголь");
+  const t = g.n("time", { speed: o.speed }, {}, "time");
+  const wp = g.n("warp", { scaleX: 4, scaleY: 4, octaves: 4, strength: o.warp, seed: o.seed }, {}, "warp");
+  const flow = g.n("uvOffset", { ax: 0, ay: -0.1 }, { uv: wp, value: t.o("t") }, "flow");
+  const body = g.n("noise", { scaleX: o.bodyScale, scaleY: o.bodyScale, octaves: 5, seed: o.seed + 1 }, { uv: flow }, "body");
+  const flick = g.n("noise", { scaleX: 16, scaleY: 16, octaves: 4, seed: o.seed + 2 }, { uv: flow }, "flick");
+  const shape = g.levels(body, 0.3, 0.72, 1, "shape");
+  const flickK = g.levels(flick, 0.2, 0.8, 1, "flickK", { outMin: 0.45, outMax: 1 });
+  const heat = g.math(2, shape, flickK, false, "heat");
+  const glow = g.ramp(heat, palette, 1, "glow");
+  const rough = g.levels(heat, 0, 1, 1, "rough", { outMin: 0.85, outMax: 0.3 });
+  const height = g.levels(heat, 0, 1, 1, "height", { outMax: 0.7 });
+  g.phys({ relief: 0.08, autoAO: 0.8, emissiveIntensity: 8 });
+  g.vary({ "time.speed": [o.speed * 0.6, o.speed * 1.5], "warp.strength": [0.01, o.warp * 2] });
+  return g.out({ color: glow, roughness: rough, height, emission: glow });
+};
+
+const flameBlue = (): MaterialDoc =>
+  gasFlame("fire_gas_blue", "Газ голубой", [
+    [0, "#02030a"], [0.25, "#0a1f5c"], [0.5, "#1a5cff"], [0.75, "#7ac4ff"], [1, "#eafcff"],
+  ], { speed: 0.9, warp: 0.03, bodyScale: 4, seed: 11 });
+
+const flameGreen = (): MaterialDoc =>
+  gasFlame("fire_gas_green", "Газ зелёный", [
+    [0, "#020a04"], [0.25, "#0a4d1f"], [0.5, "#1fd44a"], [0.75, "#9dffb8"], [1, "#eafff2"],
+  ], { speed: 0.85, warp: 0.03, bodyScale: 4, seed: 23 });
+
+const flamePurple = (): MaterialDoc =>
+  gasFlame("fire_gas_purple", "Газ фиолетовый", [
+    [0, "#08030f"], [0.25, "#3a0f6e"], [0.5, "#8a2bff"], [0.75, "#cf9bff"], [1, "#f6eaff"],
+  ], { speed: 0.85, warp: 0.035, bodyScale: 5, seed: 37 });
+
+const flameRed = (): MaterialDoc => {
+  const g = new Mat("fire_flame_red", "Пламя красное", "Огонь и уголь");
+  const t = g.n("time", { speed: 0.45 }, {}, "time");
+  const wp = g.n("warp", { scaleX: 4, scaleY: 4, octaves: 5, strength: 0.09, seed: 41 }, {}, "warp");
+  const flow = g.n("uvOffset", { ax: 0, ay: -0.08 }, { uv: wp, value: t.o("t") }, "flow");
+  const body = g.n("noise", { scaleX: 5, scaleY: 5, octaves: 6, seed: 42 }, { uv: flow }, "body");
+  const flick = g.n("noise", { scaleX: 14, scaleY: 14, octaves: 4, seed: 43 }, { uv: flow }, "flick");
+  const shape = g.levels(body, 0.3, 0.7, 1, "shape");
+  const flickK = g.levels(flick, 0.2, 0.8, 1, "flickK", { outMin: 0.4, outMax: 1 });
+  const heat0 = g.math(2, shape, flickK, false, "heat");
+  // дыхание: тот же фазовый пульс, что у лавы (период 4 с, на t=0 множитель = 1)
+  const phase = g.math(0, t.o("t"), 1, false, "phase");
+  const pulse = g.math(14, phase, 0.25, false, "pulse");
+  const pk = g.math(2, pulse, 0.3, false, "pulseK");
+  const pf = g.math(0, pk, 0.7, false, "pulseF");
+  const heat = g.math(2, heat0, pf, false, "heatPulse");
+  const glow = g.ramp(heat, [
+    [0, "#0b0503"], [0.3, "#5c0d00"], [0.55, "#cc2400"], [0.8, "#ff6a1a"], [1, "#ffd27a"],
+  ], 1, "glow");
+  const rough = g.levels(heat, 0, 1, 1, "rough", { outMin: 0.9, outMax: 0.35 });
+  const height = g.levels(heat, 0, 1, 1, "height", { outMax: 0.75 });
+  g.phys({ relief: 0.1, autoAO: 1, emissiveIntensity: 7 });
+  g.vary({ "time.speed": [0.25, 0.7], "warp.strength": [0.05, 0.15] });
+  return g.out({ color: glow, roughness: rough, height, emission: glow });
+};
+
+export const organicPresets: (() => MaterialDoc)[] = [
+  lava, coal, embers, flameBlue, flameGreen, flamePurple, flameRed, leather, cork, bark, moss, soil, snow,
+];

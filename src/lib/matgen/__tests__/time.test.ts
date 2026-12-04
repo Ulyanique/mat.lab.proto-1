@@ -62,8 +62,11 @@ describe("нода time и uniform uTime", () => {
     expect(cr.fragment.length).toBeGreaterThan(100);
   });
 
-  it("остальные пресеты остаются статичными (byte-стабильность не затронута)", () => {
+  it("анимированы только пожарные пресеты, остальные статичны", () => {
     const animated = getPresets().filter((p) => isAnimated(p)).map((p) => p.id);
-    expect(animated).toEqual(["fire_lava"]);
+    expect(animated).toEqual([
+      "fire_lava", "fire_gas_blue", "fire_gas_green", "fire_gas_purple", "fire_flame_red",
+    ]);
+    expect(getPresets().length - animated.length).toBe(62);
   });
 });
