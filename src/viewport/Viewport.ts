@@ -3,6 +3,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { MaterialBaker, applyMaterial, isAnimated, type MaterialDoc } from "@/lib/matgen";
+import { SparkParticles } from "./sparkParticles";
 
 export type Shape = "sphere" | "cube" | "cylinder" | "torus" | "knot" | "plane";
 export type EnvName = "studio" | "softbox" | "daylight" | "sunset" | "overcast";
@@ -15,8 +16,10 @@ export interface ViewSettings {
   env: EnvName;
   resolution: number;
   autoRotate: boolean;
-  /** воспроизведение анимации (нода time); для статичных материалов не используется */
+  /** Пауза для ноды time и эффектов сцены. */
   playing: boolean;
+  /** Искры — эффект предпросмотра, не входят в JSON и карты материала. */
+  sceneSparks: boolean;
   stage: Stage;
   backdrop: Backdrop;
   exposure: number;
@@ -26,7 +29,7 @@ export interface ViewSettings {
 const REDUCED_MOTION = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 export const DEFAULT_VIEW: ViewSettings = {
   shape: "sphere", env: "studio", resolution: 1024, autoRotate: false, stage: "checker", backdrop: "dark",
-  exposure: 0.85, envIntensity: 1, view: "final", playing: !REDUCED_MOTION,
+  exposure: 0.85, envIntensity: 1, view: "final", playing: !REDUCED_MOTION, sceneSparks: false,
 };
 
 const DEBUG_VERT = /* glsl */ `
@@ -146,6 +149,7 @@ export class Viewport {
 
   private container: HTMLElement;
   private mesh: THREE.Mesh;
+  private sparkParticles: SparkParticles;
   private material = new THREE.MeshPhysicalMaterial();
   private ground: THREE.Mesh;
   private groundMat: THREE.MeshStandardMaterial;
@@ -208,6 +212,8 @@ export class Viewport {
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
     this.scene.add(this.mesh);
+    this.sparkParticles = new SparkParticles();
+    this.scene.add(this.sparkParticles.points);
 
     this.debugMat = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: DEBUG_VERT, fragmentShader: DEBUG_FRAG, side: THREE.DoubleSide,
@@ -304,6 +310,8 @@ export class Viewport {
     this.groundMat.color.set(s.stage === "checker" ? 0xffffff : s.backdrop === "gray" ? 0x4a4a4e : 0x1e1e21);
     this.groundMat.needsUpdate = true;
     this.mesh.visible = !dbg;
+    this.sparkParticles.points.visible = !dbg && s.sceneSparks;
+    if (this.sparkParticles.points.visible) this.sparkParticles.update(this.animTime);
     this.debugPlane.visible = dbg;
     this.controls.autoRotate = s.autoRotate;
     this.controls.autoRotateSpeed = 1.2;
@@ -386,9 +394,10 @@ export class Viewport {
     // PBR-освещение/тени сохраняются. Экспорт карт всегда печётся при t=0 (bake по умолчанию).
     const now = performance.now();
     if (!this.lastFrame) this.lastFrame = now;
-    if (this.animated && this.settings.playing && this.doc) {
+    if (this.settings.playing && (this.animated || this.sparkParticles.points.visible)) {
       this.animTime += (now - this.lastFrame) / 1000;
-      this.baker.bake(this.doc, this.animTime);
+      if (this.animated && this.doc) this.baker.bake(this.doc, this.animTime);
+      if (this.sparkParticles.points.visible) this.sparkParticles.update(this.animTime);
       this.needsRender = true;
     }
     this.lastFrame = now;
@@ -421,6 +430,7 @@ export class Viewport {
     this.envCache.clear();
     this.mesh.geometry.dispose();
     this.material.dispose();
+    this.sparkParticles.dispose();
     this.ground.geometry.dispose();
     this.groundMat.dispose();
     this.checker.dispose();

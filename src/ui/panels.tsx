@@ -70,11 +70,11 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
     </div>
   );
 }
-function Seg<T extends string | number>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
+function Seg<T extends string | number>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label?: string }) {
   return (
-    <div className="seg">
+    <div className="seg" role={label ? "group" : undefined} aria-label={label}>
       {options.map(([k, l]) => (
-        <button key={String(k)} className={value === k ? "on" : ""} onClick={() => onChange(k)}>
+        <button key={String(k)} className={value === k ? "on" : ""} aria-pressed={value === k} onClick={() => onChange(k)}>
           {l}
         </button>
       ))}
@@ -140,9 +140,13 @@ export function Inspector({
         <Row label="Вращение">
           <Seg<string> value={settings.autoRotate ? "on" : "off"} options={[["off", "Выкл"], ["on", "Авто"]]} onChange={(v) => onSettings({ autoRotate: v === "on" })} />
         </Row>
-        {isAnimated(doc) && (
+        <Row label="Искры сцены">
+          <Seg<string> label="Искры сцены" value={settings.sceneSparks ? "on" : "off"} options={[["off", "Выкл"], ["on", "Вкл"]]} onChange={(v) => onSettings({ sceneSparks: v === "on" })} />
+        </Row>
+        {settings.sceneSparks && <p className="text-[10px] text-[#8a8a92]">Эффект вида: виден в рендере PNG, но не входит в карты и JSON материала.</p>}
+        {(isAnimated(doc) || settings.sceneSparks) && (
           <Row label="Анимация">
-            <Seg<string> value={settings.playing ? "on" : "off"} options={[["off", "Пауза"], ["on", "▶"]]} onChange={(v) => onSettings({ playing: v === "on" })} />
+            <Seg<string> label="Анимация" value={settings.playing ? "on" : "off"} options={[["off", "Пауза"], ["on", "▶"]]} onChange={(v) => onSettings({ playing: v === "on" })} />
           </Row>
         )}
       </Section>

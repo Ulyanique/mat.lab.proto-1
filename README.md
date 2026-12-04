@@ -8,6 +8,8 @@
 - 69 готовых материалов (дерево, камень, металл, стекло, огонь и пламя, органика, синтетика) + библиотека «Мои»
 - Нодовый редактор с drag-and-drop связями, защитой от циклов и подсветкой совместимых сокетов
 - Вариации материалов (детерминированный PRNG), экспорт карт PNG (zip) до 2K, JSON-формат `procmat/1`
+- «Вид → Искры сцены»: необязательные движущиеся частицы вокруг объекта; общая пауза с анимацией материала.
+  Это эффект предпросмотра: он виден в «Рендер PNG», но не входит в карты, JSON материала или режимы просмотра карт.
 - Горячие клавиши: `Ctrl+Z / Ctrl+Shift+Z` — undo/redo, `V` — вариация, `R` — случайный материал,
   `Del` — удалить ноду, `Ctrl+D` — дублировать, `F` — вписать граф, `ПКМ` — добавить ноду
 
@@ -24,9 +26,13 @@ npm run build      # tsc + vite → dist/index.html (single-file)
 ```bash
 npm run typecheck      # tsc --noEmit
 npm run lint           # eslint --max-warnings 0
-npm test               # vitest — 88 юнит-тестов (node)
-npm run test:coverage  # покрытие: 93% строк ядра
+npm test               # vitest (node)
+npm run test:coverage  # покрытие ядра
 npm run test:visual    # smoke в портативном Chromium (@sparticuz/chromium): UI + WebGL + скриншот
+npm run test:anim      # анимация лавы и статичный контроль
+npm run test:anim -- --smoke      # анимация дыма
+npm run test:anim -- --sparks     # искры на поверхности
+npm run test:anim -- --particles  # искры сцены: вкл/выкл, пауза и режим карт
 ```
 
 CI-конфиг лежит в [`.github/workflows-updates/ci.yml`](.github/workflows-updates/ci.yml)

@@ -10,7 +10,7 @@
  * а скриншоты снимает только на паузе.
  *
  * Запуск: npm run test:anim; для дыма: npm run test:anim -- --smoke;
- * для искр: npm run test:anim -- --sparks
+ * для искр: npm run test:anim -- --sparks; для эффекта сцены: npm run test:anim -- --particles
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -25,6 +25,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const artifacts = path.join(root, "tests", "visual", "artifacts");
 const smoke = process.argv.includes("--smoke");
 const sparks = process.argv.includes("--sparks");
+const particles = process.argv.includes("--particles");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : { query: "лав", name: "Лава", nodes: 23 };
@@ -87,6 +88,17 @@ async function clickSeg(page, label) {
   if (!ok) fail(`не нашёл сегмент «${label}»`);
 }
 
+async function clickGroup(page, group, label) {
+  const ok = await page.evaluate((g, l) => {
+    const container = document.querySelector(`[role="group"][aria-label="${g}"]`);
+    const button = [...(container?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === l);
+    if (!button) return false;
+    button.click();
+    return true;
+  }, group, label);
+  if (!ok) fail(`не найдена кнопка «${label}» в группе «${group}»`);
+}
+
 async function pick(page, query, rowName, waitMs = 1500) {
   await page.$eval('input[placeholder^="Поиск"]', (el) => {
     el.value = "";
@@ -147,13 +159,13 @@ try {
   const page = await browser.newPage();
   page.setDefaultTimeout(15_000);
   // малое разрешение бейка: под SwiftShader перебейк на кадр должен быть дешёвым
-  await page.evaluateOnNewDocument(() => {
+  await page.evaluateOnNewDocument((sceneTest) => {
     try {
-      localStorage.setItem("procmat.view.v1", JSON.stringify({ resolution: 256 }));
+      localStorage.setItem("procmat.view.v1", JSON.stringify(sceneTest ? { resolution: 256, playing: false, sceneSparks: false } : { resolution: 256 }));
     } catch {
       /* приватный режим и т.п. */
     }
-  });
+  }, particles);
   const errors = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
@@ -176,6 +188,48 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (particles) {
+    // Статичный Дуб: эффект по умолчанию выключен и не требует ноды time.
+    log("частицы: исходный кадр");
+    const off = dataUrlBuf(await shot(page));
+    await clickGroup(page, "Искры сцены", "Вкл");
+    await sleep(500);
+    const pausedA = dataUrlBuf(await shot(page));
+    assertNotEmpty(pausedA, "кадр с искрами сцены");
+    await writeFile(path.join(artifacts, "scene-sparks.png"), pausedA);
+    if (Buffer.compare(off, pausedA) === 0) fail("искры сцены не появились при включении");
+    await sleep(400);
+    const pausedB = dataUrlBuf(await shot(page));
+    if (Buffer.compare(pausedA, pausedB) !== 0) fail("искры сцены движутся на паузе");
+    log("частицы: пауза проверена, запускаем");
+    await clickGroup(page, "Анимация", "▶");
+    await sleep(350);
+    await clickGroup(page, "Анимация", "Пауза");
+    log("частицы: снова на паузе");
+    await sleep(300);
+    const played = dataUrlBuf(await shot(page));
+    if (Buffer.compare(pausedA, played) === 0) fail("искры сцены не движутся при воспроизведении");
+    // В отладочном представлении карт частицы не должны отображаться.
+    log("частицы: движение проверено, проверяем карту");
+    await clickSeg(page, "Цвет");
+    await sleep(500);
+    const debugOn = dataUrlBuf(await shot(page));
+    await clickGroup(page, "Искры сцены", "Выкл");
+    await sleep(300);
+    const debugOff = dataUrlBuf(await shot(page));
+    if (Buffer.compare(debugOn, debugOff) !== 0) fail("искры сцены попали в представление карты");
+    await clickSeg(page, "Итог");
+    await sleep(300);
+    const offAgain = dataUrlBuf(await shot(page));
+    if (Buffer.compare(off, offAgain) !== 0) fail("после выключения искр сцена не вернулась к исходному виду");
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close();
+    vite.kill("SIGTERM");
+    console.log("✓ anim: искры сцены включаются, движутся, ставятся на паузу и не попадают в вид карты");
+    process.exit(0);
+  }
 
   // 1) Анимированный материал: пауза СРАЗУ после выбора (окно здоровья SwiftShader ограничено),
   //    затем проверки, кадр A; короткий прокрут; кадр B; A ≠ B
