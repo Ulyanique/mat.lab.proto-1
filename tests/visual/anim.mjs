@@ -12,7 +12,8 @@
  * Запуск: npm run test:anim; для дыма: npm run test:anim -- --smoke;
  * для искр: npm run test:anim -- --sparks; для эффекта сцены: npm run test:anim -- --particles;
  * для углей и сравнения t=0 со старым пресетом: npm run test:anim -- --embers;
- * для ореола: npm run test:anim -- --bloom
+ * для ореола: npm run test:anim -- --bloom;
+ * для дыма сцены: npm run test:anim -- --scene-smoke
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -30,6 +31,7 @@ const sparks = process.argv.includes("--sparks");
 const particles = process.argv.includes("--particles");
 const embers = process.argv.includes("--embers");
 const bloom = process.argv.includes("--bloom");
+const sceneSmoke = process.argv.includes("--scene-smoke");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -119,7 +121,7 @@ async function setNumber(page, label, value) {
   await sleep(300);
   const actual = await page.$eval(selector, (el) => el.getAttribute("aria-valuenow"));
   log(`${label}: ${actual}`);
-  if (Number(actual) !== Number(value)) fail(`не удалось установить «${label}»: ${actual} вместо ${value}`);
+  if (actual === null || Math.abs(Number(actual) - Number(value)) > 1e-8) fail(`не удалось установить «${label}»: ${actual} вместо ${value}`);
 }
 
 async function pick(page, query, rowName, waitMs = 1500) {
@@ -207,10 +209,10 @@ try {
   const page = await browser.newPage();
   page.setDefaultTimeout(15_000);
   // малое разрешение бейка: под SwiftShader перебейк на кадр должен быть дешёвым
-  const staticEmbers = embers || bloom ? JSON.parse(await readFile(path.join(root, "tests/visual/fixtures/embers-static.json"), "utf8")) : null;
+  const staticEmbers = embers || bloom || sceneSmoke ? JSON.parse(await readFile(path.join(root, "tests/visual/fixtures/embers-static.json"), "utf8")) : null;
   await page.evaluateOnNewDocument((sceneTest, oldDoc, captureDownload) => {
     try {
-      localStorage.setItem("procmat.view.v1", JSON.stringify(sceneTest || oldDoc ? { resolution: 256, playing: false, sceneSparks: false, sceneBloom: false } : { resolution: 256 }));
+      localStorage.setItem("procmat.view.v1", JSON.stringify(sceneTest || oldDoc ? { resolution: 256, playing: false, sceneSparks: false, sceneBloom: false, sceneSmoke: false } : { resolution: 256 }));
       if (oldDoc) localStorage.setItem("procmat.doc.v1", JSON.stringify(oldDoc));
       if (captureDownload) {
         const original = URL.createObjectURL.bind(URL);
@@ -222,7 +224,7 @@ try {
     } catch {
       /* приватный режим и т.п. */
     }
-  }, particles, staticEmbers, bloom);
+  }, particles, staticEmbers, bloom || sceneSmoke);
   const errors = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
@@ -245,6 +247,83 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (sceneSmoke) {
+    // Статичные угли: проверяем частицы независимо от анимации материала.
+    const off = dataUrlBuf(await shot(page));
+    const exportButton = "Карты PNG (zip)";
+    const selected = await page.evaluate((label) => {
+      const button = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+      const options = button?.parentElement?.parentElement?.querySelectorAll("button");
+      const size = [...(options ?? [])].find((b) => b.textContent.trim() === "512");
+      if (!size) return false;
+      size.click(); return true;
+    }, exportButton);
+    if (!selected) fail("не найден размер экспорта 512");
+    await sleep(300);
+    await page.evaluate(() => { window.__lastDownloadBlob = null; });
+    await clickSeg(page, exportButton);
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 60_000 });
+    await page.evaluate(() => { window.__zipBefore = window.__lastDownloadBlob; window.__lastDownloadBlob = null; });
+    await clickGroup(page, "Дым сцены", "Вкл");
+    await sleep(500);
+    const on = dataUrlBuf(await shot(page));
+    assertNotEmpty(on, "кадр с дымом сцены");
+    await writeFile(path.join(artifacts, "scene-smoke.png"), on);
+    await writeFile(path.join(artifacts, "scene-smoke-off.png"), off);
+    if (Buffer.compare(off, on) === 0) fail("дым сцены не появился");
+    await clickSeg(page, exportButton);
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 60_000 });
+    const zipDifferences = await race(page.evaluate(async () => {
+      const { compareZips } = await import("/tests/visual/compare-zips.mjs");
+      return compareZips(window.__zipBefore, window.__lastDownloadBlob);
+    }), 30_000, "сравнение архивов карт");
+    if (zipDifferences.length) fail(`дым изменил экспорт: ${zipDifferences.join(", ")}`);
+    log("дым: карты и JSON в ZIP совпадают с экспортом без эффекта");
+    await setNumber(page, "Плотность дыма", 0);
+    if (Buffer.compare(off, dataUrlBuf(await shot(page))) !== 0) fail("дым виден при нулевой плотности");
+    await setNumber(page, "Плотность дыма", 1);
+    if (Buffer.compare(on, dataUrlBuf(await shot(page))) === 0) fail("плотность дыма не влияет на кадр");
+    await setNumber(page, "Плотность дыма", 0.65);
+    if (Buffer.compare(on, dataUrlBuf(await shot(page))) !== 0) fail("на паузе дым не восстановился после настройки плотности");
+    await setNumber(page, "Скорость дыма", 0);
+    if (Buffer.compare(on, dataUrlBuf(await shot(page))) !== 0) fail("смена скорости скачком изменила дым");
+    await clickGroup(page, "Анимация", "▶");
+    await sleep(250);
+    await clickGroup(page, "Анимация", "Пауза");
+    await sleep(300);
+    if (Buffer.compare(on, dataUrlBuf(await shot(page))) !== 0) fail("дым движется при нулевой скорости");
+    await setNumber(page, "Скорость дыма", 0.7);
+    await clickGroup(page, "Анимация", "▶");
+    await sleep(300);
+    await clickGroup(page, "Анимация", "Пауза");
+    await sleep(300);
+    const played = dataUrlBuf(await shot(page));
+    if (Buffer.compare(on, played) === 0) fail("дым не движется при воспроизведении");
+    await sleep(300);
+    if (Buffer.compare(played, dataUrlBuf(await shot(page))) !== 0) fail("дым движется на паузе");
+    await page.evaluate(() => { window.__lastDownloadBlob = null; });
+    await clickSeg(page, "Рендер PNG");
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 15_000 });
+    const downloaded = Buffer.from(await page.evaluate(async () => Array.from(new Uint8Array(await window.__lastDownloadBlob.arrayBuffer()))));
+    if (Buffer.compare(played, downloaded) !== 0) fail("рендер PNG не совпадает с дымом в предпросмотре");
+    await clickSeg(page, "Цвет");
+    await sleep(300);
+    const debugOn = dataUrlBuf(await shot(page));
+    await clickGroup(page, "Дым сцены", "Выкл");
+    await sleep(300);
+    const debugOff = dataUrlBuf(await shot(page));
+    if (Buffer.compare(debugOn, debugOff) !== 0) fail("дым попал в просмотр карты");
+    await clickSeg(page, "Итог");
+    await sleep(300);
+    if (Buffer.compare(off, dataUrlBuf(await shot(page))) !== 0) fail("после выключения дыма исходный вид не восстановился");
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close();
+    vite.kill("SIGTERM");
+    console.log("✓ scene-smoke: плотность, скорость, пауза, рендер PNG и отсутствие в картах");
+    process.exit(0);
+  }
 
   if (bloom) {
     // Статичные угли: сравниваем на паузе, не активируя тяжёлый перебейк.
