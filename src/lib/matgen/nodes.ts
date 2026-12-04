@@ -1,4 +1,4 @@
-import type { InputDef, NodeDef, OutputDef, ParamDef, ParamValue } from "./types";
+import type { InputDef, MaterialDoc, NodeDef, OutputDef, ParamDef, ParamValue } from "./types";
 
 // ---------- helpers ----------
 const F = (name: string, label: string, def: number, min: number, max: number, step = 0.01, vary = 0.06): ParamDef => ({
@@ -46,6 +46,14 @@ const DEFS: NodeDef[] = [
     inputs: [], outputs: [cOut("color", "Цвет")],
     params: [{ name: "color", label: "Цвет", type: "color", def: "#808080", vary: 1 }],
     emit: (c) => `${c.o.color} = ${c.p.color};`,
+  },
+  {
+    // Анимация: сигнал течёт в граф как обычный float (см. инвариант в AGENTS §2).
+    // uTime объявляет компилятор только при наличии этой ноды в графе; на t=0 даёт 0.
+    type: "time", label: "Время", category: "Вход",
+    inputs: [], outputs: [fOut("t", "Время (с)")],
+    params: [F("speed", "Скорость", 1, 0, 4, 0.01, 0)],
+    emit: (c) => `${c.o.t} = vec3(uTime * ${c.p.speed});`,
   },
 
   // ================= ГЕНЕРАТОРЫ =================
@@ -330,6 +338,11 @@ const DEFS: NodeDef[] = [
 export const NODE_LIST: NodeDef[] = DEFS;
 export const NODE_DEFS: Record<string, NodeDef> = Object.fromEntries(DEFS.map((d) => [d.type, d]));
 export const NODE_CATEGORIES = ["Вход", "Генераторы", "UV", "Цвет"];
+
+/** Анимированный материал: граф содержит ноду time → компилятор объявляет uniform uTime. */
+export function isAnimated(doc: MaterialDoc): boolean {
+  return doc.nodes.some((n) => n.type === "time");
+}
 
 export function defaultParams(type: string): Record<string, ParamValue> {
   const d = NODE_DEFS[type];

@@ -22,6 +22,7 @@ React 19 · TypeScript 5.9 (strict) · Vite 7 · Tailwind 4 · three.js 0.187 ·
 | `npm test` | юнит-тесты Vitest (node-env, `src/**/__tests__`) |
 | `npm run test:coverage` | тесты + v8-покрытие (порог по факту: ~93% строк ядра) |
 | `npm run test:visual` | smoke в портативном Chromium: поднимает vite, проверяет UI/WebGL/консоль, пишет скриншот |
+| `npm run test:anim` | анимация: «Лава» даёт разные кадры на паузе, «Дуб» — одинаковые (бюджет play <1 с: SwiftShader wedge) |
 | `npm run export:materials` | генерирует `materials/*.json` из TS-пресетов |
 
 **Перед каждым PR обязательно:** `npm run typecheck && npm run lint && npm test && npm run build`.
@@ -75,12 +76,17 @@ docs/labs/        — зеркало стандартов экосистемы L
    (`kindCompatible()`); `connect()` обязан возвращать причину отказа через `canConnect()`.
 6. `materials/*.json` — производные от TS-пресетов. Правка пресета ⇒ `npm run export:materials`.
    Тест `presets.test.ts` сверяет JSON ↔ TS ↔ `normalizeDoc` ↔ `compile`.
+7. **Анимация (нода time):** uniform `uTime` объявляется ТОЛЬКО если граф содержит ноду `time`
+   (`compile().animated`); статичные шейдеры не меняются. Бейк по умолчанию `t=0`;
+   `exportMaps` всегда печёт при `t=0` (детерминизм экспорта и тестов). Превью крутит время
+   только при `settings.playing` (перебейк на кадр, `prefers-reduced-motion` → пауза).
 
 ## 6. Тестирование
 
 - **Юнит (Vitest, node):** всё в `src/**/__tests__/*.test.ts` — matgen (compiler, normalize,
   graphOps, vary, layout, nodes, material, presets-parity, **presets-sweep** — property-based
-  крайних значений параметров по образцу parts4 `test-all`) и `src/app` (history, persist, filename).
+  крайних значений параметров по образцу parts4 `test-all`, **time** — нода time/uTime/заморозка)
+  и `src/app` (history, persist, filename).
   Новая логика = новые тесты; регрессия = тест, воспроизводящий баг, ПЕРЕД фиксом.
 - **Визуальный (smoke):** `npm run test:visual` — единственный способ проверить WebGL.
   Использует **портативный Chromium от sparticuz** (`@sparticuz/chromium` + `puppeteer-core`):

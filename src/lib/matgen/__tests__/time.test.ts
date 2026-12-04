@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import { Mat } from "../builder";
+import { compile } from "../compiler";
+import { NODE_DEFS, isAnimated } from "../nodes";
+import { getPreset, getPresets } from "../presets";
+
+/** Анимация: нода time, условный uniform uTime, заморозка статичных шейдеров. */
+
+function staticDoc() {
+  const g = new Mat("t_static", "Статичный", "Тест");
+  const c = g.n("color", {}, {}, "c");
+  g.phys({});
+  return g.out({ color: c });
+}
+
+function animatedDoc() {
+  const g = new Mat("t_anim", "Анимированный", "Тест");
+  const t = g.n("time", { speed: 2 }, {}, "time");
+  const r = g.ramp(t.o("t"), [[0, "#000000"], [1, "#ffffff"]], 0, "glow");
+  g.phys({});
+  return g.out({ color: r });
+}
+
+describe("нода time и uniform uTime", () => {
+  it("time зарегистрирована в палитре «Вход», выход — float, speed в диапазоне", () => {
+    const def = NODE_DEFS.time;
+    expect(def).toBeDefined();
+    expect(def.category).toBe("Вход");
+    expect(def.outputs.map((o) => o.name)).toEqual(["t"]);
+    expect(def.outputs[0].kind).toBe("float");
+    const speed = def.params.find((p) => p.name === "speed");
+    expect(speed?.min).toBe(0);
+    expect(speed?.max).toBeGreaterThan(0);
+  });
+
+  it("isAnimated видит ноду time, статичный документ — нет", () => {
+    expect(isAnimated(animatedDoc())).toBe(true);
+    expect(isAnimated(staticDoc())).toBe(false);
+    expect(isAnimated(getPreset("fire_lava")!)).toBe(true);
+    expect(isAnimated(getPreset("wood_oak")!)).toBe(false);
+  });
+
+  it("компилятор объявляет uTime только для анимированных графов", () => {
+    const cr = compile(animatedDoc());
+    expect(cr.error).toBeUndefined();
+    expect(cr.animated).toBe(true);
+    expect(cr.fragment).toContain("uniform float uTime;");
+    expect(cr.fragment).toContain("uTime *");
+
+    const st = compile(staticDoc());
+    expect(st.error).toBeUndefined();
+    expect(st.animated).toBe(false);
+    expect(st.fragment).not.toContain("uTime");
+  });
+
+  it("fire_lava анимирована, компилируется без ошибок", () => {
+    const lava = getPreset("fire_lava")!;
+    const cr = compile(lava);
+    expect(cr.error).toBeUndefined();
+    expect(cr.animated).toBe(true);
+    expect(cr.fragment).toContain("uniform float uTime;");
+    expect(cr.fragment.length).toBeGreaterThan(100);
+  });
+
+  it("остальные пресеты остаются статичными (byte-стабильность не затронута)", () => {
+    const animated = getPresets().filter((p) => isAnimated(p)).map((p) => p.id);
+    expect(animated).toEqual(["fire_lava"]);
+  });
+});

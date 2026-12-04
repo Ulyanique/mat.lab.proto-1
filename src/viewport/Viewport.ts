@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { MaterialBaker, applyMaterial, type MaterialDoc } from "@/lib/matgen";
+import { MaterialBaker, applyMaterial, isAnimated, type MaterialDoc } from "@/lib/matgen";
 
 export type Shape = "sphere" | "cube" | "cylinder" | "torus" | "knot" | "plane";
 export type EnvName = "studio" | "softbox" | "daylight" | "sunset" | "overcast";
@@ -15,15 +15,18 @@ export interface ViewSettings {
   env: EnvName;
   resolution: number;
   autoRotate: boolean;
+  /** воспроизведение анимации (нода time); для статичных материалов не используется */
+  playing: boolean;
   stage: Stage;
   backdrop: Backdrop;
   exposure: number;
   envIntensity: number;
   view: ViewMode;
 }
+const REDUCED_MOTION = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 export const DEFAULT_VIEW: ViewSettings = {
   shape: "sphere", env: "studio", resolution: 1024, autoRotate: false, stage: "checker", backdrop: "dark",
-  exposure: 0.85, envIntensity: 1, view: "final",
+  exposure: 0.85, envIntensity: 1, view: "final", playing: !REDUCED_MOTION,
 };
 
 const DEBUG_VERT = /* glsl */ `
@@ -159,6 +162,11 @@ export class Viewport {
   private checker: THREE.CanvasTexture;
   private previewTarget: { node: string; out: string; kind: "float" | "color" | "uv" } | null = null;
   private disposed = false;
+  /** граф содержит ноду time (вычисляется в sync) */
+  private animated = false;
+  /** накопленные секунды анимации (замораживается на паузе) */
+  private animTime = 0;
+  private lastFrame = 0;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -352,7 +360,8 @@ export class Viewport {
     if (!this.doc) return;
     const t0 = performance.now();
     this.baker.error = null;
-    const maps = this.baker.bake(this.doc);
+    this.animated = isAnimated(this.doc);
+    const maps = this.baker.bake(this.doc, this.animated ? this.animTime : 0);
     if (maps) {
       const rep = REPEAT[this.settings.shape];
       applyMaterial(this.material, this.doc, maps, rep);
@@ -373,6 +382,16 @@ export class Viewport {
       this.dirty = false;
       this.sync();
     }
+    // анимация: перебейк на кадр (2 прохода), текстуры обновляются на месте —
+    // PBR-освещение/тени сохраняются. Экспорт карт всегда печётся при t=0 (bake по умолчанию).
+    const now = performance.now();
+    if (!this.lastFrame) this.lastFrame = now;
+    if (this.animated && this.settings.playing && this.doc) {
+      this.animTime += (now - this.lastFrame) / 1000;
+      this.baker.bake(this.doc, this.animTime);
+      this.needsRender = true;
+    }
+    this.lastFrame = now;
     if (this.settings.view !== "final") this.debugPlane.quaternion.copy(this.camera.quaternion);
     if (this.needsRender || moving || this.settings.autoRotate) {
       this.needsRender = false;

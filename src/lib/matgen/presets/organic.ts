@@ -3,19 +3,28 @@ import type { MaterialDoc } from "../types";
 
 const lava = (): MaterialDoc => {
   const g = new Mat("fire_lava", "Лава", "Огонь и уголь");
+  // Анимация (Фаза 1): time → сдвиг UV (корка ползёт) + фазовый пульс heat (свечение дышит).
+  // На t=0 сдвиг = 0, а множитель пульса = 1 → кадр совпадает со статичной лавой (численно до 1e-7).
+  const t = g.n("time", { speed: 0.3 }, {}, "time");
   const wp = g.n("warp", { scaleX: 3, scaleY: 3, octaves: 5, strength: 0.08, seed: 4 }, {}, "warp");
-  const vor = g.n("voronoi", { scaleX: 5, scaleY: 5, jitter: 1, seed: 21 }, { uv: wp }, "plates");
-  const n = g.n("noise", { scaleX: 8, scaleY: 8, octaves: 5, seed: 6 }, { uv: wp }, "noise");
+  const flow = g.n("uvOffset", { ax: 0, ay: 0.1 }, { uv: wp, value: t.o("t") }, "flow");
+  const vor = g.n("voronoi", { scaleX: 5, scaleY: 5, jitter: 1, seed: 21 }, { uv: flow }, "plates");
+  const n = g.n("noise", { scaleX: 8, scaleY: 8, octaves: 5, seed: 6 }, { uv: flow }, "noise");
   const fine = g.n("noise", { scaleX: 90, scaleY: 90, octaves: 4, seed: 2 }, {}, "fine");
   const crack = g.levels(vor.o("edge"), 0.22, 0.0, 1, "crackmask");
   const heat = g.math(2, crack, g.levels(n, 0.25, 0.75, 1, "heatnoise", { outMin: 0.45, outMax: 1 }), false, "heat");
-  const emission = g.ramp(heat, [[0, "#000000"], [0.1, "#2b0300"], [0.4, "#b02a00"], [0.7, "#ff6a00"], [0.9, "#ffc23a"], [1, "#fff0b0"]], 0, "glow");
+  const phase = g.math(0, t.o("t"), 1, false, "phase"); // четверть периода: на t=0 sin = 1
+  const pulse = g.math(14, phase, 0.25, false, "pulse"); // 0.5 + 0.5·sin(2π·(t+1)·0.25), период 4 с
+  const pk = g.math(2, pulse, 0.25, false, "pulseK"); // ×0.25 → амплитуда дыхания ±25 %
+  const pf = g.math(0, pk, 0.75, false, "pulseF"); // +0.75 → множитель [0.75 … 1], на t=0 ровно 1
+  const heatP = g.math(2, heat, pf, false, "heatPulse");
+  const emission = g.ramp(heatP, [[0, "#000000"], [0.1, "#2b0300"], [0.4, "#b02a00"], [0.7, "#ff6a00"], [0.9, "#ffc23a"], [1, "#fff0b0"]], 0, "glow");
   const crust = g.ramp(g.mix(g.mix(n, vor.o("cell"), 0.3, 0, "t1"), fine, 0.25, 0, "tone"), [[0, "#0d0b0a"], [0.5, "#1e1a18"], [1, "#3a322d"]], 1, "crust");
   const color = g.mix(crust, "#140300", crack, 0, "color");
-  const rough = g.levels(heat, 0, 1, 1, "rough", { outMin: 0.92, outMax: 0.45 });
+  const rough = g.levels(heatP, 0, 1, 1, "rough", { outMin: 0.92, outMax: 0.45 });
   const height = g.mix(g.levels(vor.o("edge"), 0, 0.5, 0.6, "plateh"), n, 0.3, 0, "height");
   g.phys({ relief: 0.16, autoAO: 1.2, emissiveIntensity: 5 });
-  g.vary({ "plates.scaleX": [3, 8], "plates.scaleY": [3, 8], "phys.emissiveIntensity": [2.5, 8] });
+  g.vary({ "plates.scaleX": [3, 8], "plates.scaleY": [3, 8], "phys.emissiveIntensity": [2.5, 8], "time.speed": [0.15, 0.5] });
   return g.out({ color, roughness: rough, height, emission });
 };
 

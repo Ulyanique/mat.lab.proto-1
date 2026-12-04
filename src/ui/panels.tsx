@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { PHYS_DEFS, type MaterialDoc } from "@/lib/matgen";
+import { PHYS_DEFS, isAnimated, type MaterialDoc } from "@/lib/matgen";
 import type { Backdrop, EnvName, Stage, ViewSettings } from "@/viewport/Viewport";
 import { ColorField, NumberField } from "./controls";
 
@@ -140,6 +140,11 @@ export function Inspector({
         <Row label="Вращение">
           <Seg<string> value={settings.autoRotate ? "on" : "off"} options={[["off", "Выкл"], ["on", "Авто"]]} onChange={(v) => onSettings({ autoRotate: v === "on" })} />
         </Row>
+        {isAnimated(doc) && (
+          <Row label="Анимация">
+            <Seg<string> value={settings.playing ? "on" : "off"} options={[["off", "Пауза"], ["on", "▶"]]} onChange={(v) => onSettings({ playing: v === "on" })} />
+          </Row>
+        )}
       </Section>
 
       {groups.map((g) => (

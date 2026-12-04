@@ -1,0 +1,217 @@
+#!/usr/bin/env node
+/**
+ * Проверка анимации материалов (нода time → uniform uTime → перебейк на кадр):
+ *  1) «Лава»: кадры на паузе в два разных момента обязаны отличаться — материал живой;
+ *  2) «Дуб»: два кадра обязаны совпадать — статичные материалы не плывут;
+ *  3) UI показывает строку «Анимация», статус bake обновился (23 ноды), ошибок нет.
+ *
+ * Под SwiftShader перебейк на 1024² убивает поставку кадров headless-браузером,
+ * поэтому тест грузит приложение с разрешением бейка 256² (localStorage procmat.view.v1),
+ * а скриншоты снимает только на паузе.
+ *
+ * Запуск: npm run test:anim
+ */
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import chromium, { inflate, setupLambdaEnvironment } from "@sparticuz/chromium";
+import puppeteer from "puppeteer-core";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const artifacts = path.join(root, "tests", "visual", "artifacts");
+const PORT = 5198;
+const URL_ = `http://127.0.0.1:${PORT}/`;
+
+const vite = spawn(path.join(root, "node_modules", ".bin", "vite"), ["--port", String(PORT), "--host", "127.0.0.1", "--strictPort"], {
+  cwd: root,
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let viteLog = "";
+vite.stdout.on("data", (d) => (viteLog += d));
+vite.stderr.on("data", (d) => (viteLog += d));
+
+function fail(msg) {
+  console.error(`✗ ${msg}`);
+  if (viteLog) console.error("--- vite log ---\n" + viteLog.slice(-2000));
+  vite.kill("SIGTERM");
+  process.exit(1);
+}
+
+async function waitForServer(timeoutMs = 30_000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    try {
+      const r = await fetch(URL_);
+      if (r.ok) return;
+    } catch {
+      /* ещё не поднялся */
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error("vite dev не поднялся за " + timeoutMs + " мс");
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const log = (m) => console.log(`[anim] ${m}`);
+
+async function race(p, ms, what) {
+  const r = await Promise.race([
+    p.then((v) => ({ ok: true, v }), (e) => ({ ok: false, e: String(e) })),
+    sleep(ms).then(() => ({ ok: false, e: "timeout " + ms + " мс" })),
+  ]);
+  if (!r.ok) fail(`${what}: ${r.e}`);
+  return r.v;
+}
+
+async function clickSeg(page, label) {
+  const ok = await page.evaluate((l) => {
+    const els = [...document.querySelectorAll("button, div, span")];
+    const el = els.reverse().find(
+      (e) => e.textContent.trim() === l && (e.tagName === "BUTTON" || String(e.className).includes("cursor-pointer")),
+    );
+    if (el) {
+      el.click();
+      return true;
+    }
+    return false;
+  }, label);
+  if (!ok) fail(`не нашёл сегмент «${label}»`);
+}
+
+async function pick(page, query, rowName, waitMs = 1500) {
+  await page.$eval('input[placeholder^="Поиск"]', (el) => {
+    el.value = "";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.type('input[placeholder^="Поиск"]', query);
+  await sleep(300);
+  const clicked = await page.evaluate((name) => {
+    const rows = [...document.querySelectorAll("div")];
+    const row = rows.find((d) => d.textContent.trim() === name && d.className.includes("cursor-pointer"));
+    if (row) {
+      row.click();
+      return true;
+    }
+    return false;
+  }, rowName);
+  if (!clicked) fail(`не нашёл строку библиотеки для «${rowName}»`);
+  await sleep(waitMs); // bake + первый кадр
+}
+
+async function shot(page) {
+  return race(
+    page.evaluate(() => {
+      const c = document.querySelector("canvas");
+      if (!c) throw new Error("канвас не найден");
+      return c.toDataURL("image/png");
+    }),
+    15_000,
+    "захват кадра",
+  );
+}
+
+const dataUrlBuf = (u) => Buffer.from(u.slice(u.indexOf(",") + 1), "base64");
+function assertNotEmpty(buf, what) {
+  if (buf.length < 5_000) fail(`${what}: кадр подозрительно пустой (${buf.length} байт)`);
+}
+
+try {
+  const watchdog = setTimeout(() => fail("watchdog: скрипт не завершился за 150 с"), 150_000);
+  log("ждём vite");
+  await waitForServer();
+  await mkdir(artifacts, { recursive: true });
+
+  chromium.setGraphicsMode = true;
+  const alLib = path.join(os.tmpdir(), "al2023", "lib");
+  if (!existsSync(alLib)) {
+    await inflate(path.join(root, "node_modules", "@sparticuz", "chromium", "bin", "al2023.tar.br"));
+  }
+  setupLambdaEnvironment(alLib);
+  const browser = await puppeteer.launch({
+    executablePath: await chromium.executablePath(),
+    args: [...chromium.args, "--enable-unsafe-swiftshader"],
+    headless: "shell",
+    defaultViewport: { width: 1440, height: 900, deviceScaleFactor: 1 },
+  });
+  log("браузер запущен");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15_000);
+  // малое разрешение бейка: под SwiftShader перебейк на кадр должен быть дешёвым
+  await page.evaluateOnNewDocument(() => {
+    try {
+      localStorage.setItem("procmat.view.v1", JSON.stringify({ resolution: 256 }));
+    } catch {
+      /* приватный режим и т.п. */
+    }
+  });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (m) => {
+    if (m.type() !== "error") return;
+    const text = m.text();
+    if (text.includes("favicon")) return;
+    errors.push(`console: ${text}`);
+  });
+
+  await page.goto(URL_, { waitUntil: "networkidle0", timeout: 60_000 });
+  await page.waitForSelector("canvas", { timeout: 15_000 });
+  await sleep(2500);
+  log("страница загружена");
+
+  const status = () =>
+    page.evaluate(() => {
+      const m = document.body.innerText.match(/bake [^\n]*/);
+      return m ? m[0] : "";
+    });
+  const st0 = await race(status(), 10_000, "статус до выбора");
+  log(`статус до: ${st0}`);
+  if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  // 1) Лава: пауза СРАЗУ после выбора (окно здоровья SwiftShader ограничено),
+  //    затем проверки, кадр A; короткий прокрут; кадр B; A ≠ B
+  await pick(page, "лав", "Лава", 500);
+  await race(clickSeg(page, "Пауза"), 10_000, "клик «Пауза»");
+  log("Лава выбрана, на паузе");
+  const st1 = await race(status(), 10_000, "статус после Лавы");
+  log(`статус после: ${st1}`);
+  if (!st1.includes("23 нод")) fail(`bake не пересобрался с новым графом (ожидалось 23 ноды): ${st1}`);
+  const body = await race(page.evaluate(() => document.body.innerText), 10_000, "чтение body");
+  if (body.includes("Ошибка шейдера")) fail("«Ошибка шейдера» после выбора Лавы");
+  if (!body.includes("Анимация")) fail("в панели ВИД нет строки «Анимация» у анимированного материала");
+
+  await sleep(300);
+  const shotA = dataUrlBuf(await shot(page));
+  assertNotEmpty(shotA, "кадр A");
+  log(`кадр A: ${shotA.length} байт`);
+  await race(clickSeg(page, "▶"), 10_000, "клик «▶»");
+  await sleep(300);
+  await race(clickSeg(page, "Пауза"), 10_000, "клик «Пауза» (2)");
+  await sleep(300);
+  const shotB = dataUrlBuf(await shot(page));
+  assertNotEmpty(shotB, "кадр B");
+  const differs = Buffer.compare(shotA, shotB) !== 0;
+  log(`кадр B: ${shotB.length} байт, diff=${differs}`);
+  if (!differs) fail("кадры Лавы на паузе в два момента совпали — анимация не идёт");
+
+  // 2) Дуб: статичный материал обязан давать одинаковые кадры (контроль)
+  await pick(page, "дуб", "Дуб");
+  log("Дуб выбран");
+  const oakA = dataUrlBuf(await shot(page));
+  await sleep(600);
+  const oakB = dataUrlBuf(await shot(page));
+  if (Buffer.compare(oakA, oakB) !== 0) fail("кадры Дуба различаются — статичный материал плывёт");
+
+  if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+
+  clearTimeout(watchdog);
+  await browser.close();
+  vite.kill("SIGTERM");
+  console.log("✓ anim: Лава живёт, Дуб статичен, UI и консоль в порядке");
+  process.exit(0);
+} catch (e) {
+  fail(e instanceof Error ? e.message : String(e));
+}

@@ -35,6 +35,8 @@ export interface UniformSpec {
 export interface CompileResult {
   fragment: string;
   specs: UniformSpec[];
+  /** граф содержит ноду time → в fragment объявлен uniform uTime */
+  animated: boolean;
   error?: string;
 }
 export interface CompileOptions {
@@ -48,7 +50,7 @@ export function compile(doc: MaterialDoc, opts: CompileOptions = {}): CompileRes
   const map = new Map<string, NodeInstance>();
   doc.nodes.forEach((n) => map.set(n.id, n));
   const outNode = doc.nodes.find((n) => n.type === "output");
-  if (!outNode) return { fragment: "", specs: [], error: "Нет ноды Output" };
+  if (!outNode) return { fragment: "", specs: [], animated: false, error: "Нет ноды Output" };
 
   const order: NodeInstance[] = [];
   const state = new Map<string, number>();
@@ -107,7 +109,7 @@ export function compile(doc: MaterialDoc, opts: CompileOptions = {}): CompileRes
     for (const inp of d.inputs) {
       const l = resolveLink(n.inputs[inp.name]);
       if (l && pos.has(l.node) && pos.get(l.node)! >= pos.get(n.id)!) {
-        return { fragment: "", specs: [], error: `Цикл в графе: ${n.id} ← ${l.node}` };
+        return { fragment: "", specs: [], animated: false, error: `Цикл в графе: ${n.id} ← ${l.node}` };
       }
     }
   }
@@ -126,10 +128,12 @@ export function compile(doc: MaterialDoc, opts: CompileOptions = {}): CompileRes
     return { expr: u, kind: inp.kind };
   };
   const asFloat = (e: { expr: string; kind: SocketKind }) => (e.kind === "color" ? `lum(${e.expr})` : `${e.expr}.x`);
+  let animated = false;
 
   for (const n of order) {
     const d = NODE_DEFS[n.type];
     if (n.type === "output") continue;
+    if (n.type === "time") animated = true;
     const s = sid(n.id);
     const i: Record<string, string> = {};
     const fmap: Record<string, string> = {};
@@ -164,6 +168,8 @@ export function compile(doc: MaterialDoc, opts: CompileOptions = {}): CompileRes
   }
 
   const header = `precision highp float;\nprecision highp int;\nin vec2 vUv;\n`;
+  // uniform времени — только для анимированных графов: статичные шейдеры не меняются.
+  if (animated) decls.push(`uniform float uTime;`);
   let outputs: string;
   let tail: string;
   if (opts.preview) {
@@ -190,7 +196,7 @@ export function compile(doc: MaterialDoc, opts: CompileOptions = {}): CompileRes
   }
 
   const fragment = `${header}${outputs}${GLSL_LIB}\n${decls.join("\n")}\nvoid main(){\n  vec3 uv = vec3(vUv, 0.0);\n${body.join("\n")}\n${tail}\n}\n`;
-  return { fragment, specs, error: undefined };
+  return { fragment, specs, animated, error: undefined };
 }
 
 // ---------- значения uniform ----------
