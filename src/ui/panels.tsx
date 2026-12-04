@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from "react";
-import { PHYS_DEFS, type MaterialDoc } from "@/lib/matgen";
+import { PHYS_DEFS, isAnimated, type MaterialDoc } from "@/lib/matgen";
 import type { Backdrop, EnvName, Stage, ViewSettings } from "@/viewport/Viewport";
+import { MAX_SPARK_COUNT, SPARK_SIZE_RANGE, SPARK_SPEED_RANGE } from "@/viewport/sparkParticles";
+import { BLOOM_STRENGTH_RANGE } from "@/viewport/sceneBloom";
+import { SMOKE_DENSITY_RANGE, SMOKE_SPEED_RANGE } from "@/viewport/smokeParticles";
 import { ColorField, NumberField } from "./controls";
 
 // ---------- Библиотека ----------
@@ -70,11 +73,11 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
     </div>
   );
 }
-function Seg<T extends string | number>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
+function Seg<T extends string | number>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label?: string }) {
   return (
-    <div className="seg">
+    <div className="seg" role={label ? "group" : undefined} aria-label={label}>
       {options.map(([k, l]) => (
-        <button key={String(k)} className={value === k ? "on" : ""} onClick={() => onChange(k)}>
+        <button key={String(k)} className={value === k ? "on" : ""} aria-pressed={value === k} onClick={() => onChange(k)}>
           {l}
         </button>
       ))}
@@ -140,6 +143,50 @@ export function Inspector({
         <Row label="Вращение">
           <Seg<string> value={settings.autoRotate ? "on" : "off"} options={[["off", "Выкл"], ["on", "Авто"]]} onChange={(v) => onSettings({ autoRotate: v === "on" })} />
         </Row>
+        <Row label="Искры сцены">
+          <Seg<string> label="Искры сцены" value={settings.sceneSparks ? "on" : "off"} options={[["off", "Выкл"], ["on", "Вкл"]]} onChange={(v) => onSettings({ sceneSparks: v === "on" })} />
+        </Row>
+        {settings.sceneSparks && (
+          <>
+            <Row label="Количество">
+              <NumberField label="Количество искр" value={settings.sparkCount} min={0} max={MAX_SPARK_COUNT} step={10} int onChange={(v) => onSettings({ sparkCount: v })} />
+            </Row>
+            <Row label="Размер">
+              <NumberField label="Размер искр" value={settings.sparkSize} min={SPARK_SIZE_RANGE[0]} max={SPARK_SIZE_RANGE[1]} step={0.05} onChange={(v) => onSettings({ sparkSize: v })} />
+            </Row>
+            <Row label="Скорость">
+              <NumberField label="Скорость искр" value={settings.sparkSpeed} min={SPARK_SPEED_RANGE[0]} max={SPARK_SPEED_RANGE[1]} step={0.1} onChange={(v) => onSettings({ sparkSpeed: v })} />
+            </Row>
+          </>
+        )}
+        <Row label="Дым сцены">
+          <Seg<string> label="Дым сцены" value={settings.sceneSmoke ? "on" : "off"} options={[["off", "Выкл"], ["on", "Вкл"]]} onChange={(v) => onSettings({ sceneSmoke: v === "on" })} />
+        </Row>
+        {settings.sceneSmoke && (
+          <>
+            <Row label="Плотность">
+              <NumberField label="Плотность дыма" value={settings.smokeDensity} min={SMOKE_DENSITY_RANGE[0]} max={SMOKE_DENSITY_RANGE[1]} step={0.05} onChange={(v) => onSettings({ smokeDensity: v })} />
+            </Row>
+            <Row label="Скорость">
+              <NumberField label="Скорость дыма" value={settings.smokeSpeed} min={SMOKE_SPEED_RANGE[0]} max={SMOKE_SPEED_RANGE[1]} step={0.1} onChange={(v) => onSettings({ smokeSpeed: v })} />
+            </Row>
+          </>
+        )}
+        <Row label="Ореол">
+          <Seg<string> label="Ореол" value={settings.sceneBloom ? "on" : "off"} options={[["off", "Выкл"], ["on", "Вкл"]]} onChange={(v) => onSettings({ sceneBloom: v === "on" })} />
+        </Row>
+        {settings.sceneBloom && (
+          <Row label="Сила ореола">
+            <NumberField label="Сила ореола" value={settings.bloomStrength} min={BLOOM_STRENGTH_RANGE[0]} max={BLOOM_STRENGTH_RANGE[1]} step={0.05} onChange={(v) => onSettings({ bloomStrength: v })} />
+          </Row>
+        )}
+        {(settings.sceneSparks || settings.sceneSmoke || settings.sceneBloom) && <p className="text-[10px] text-[#8a8a92]">Эффекты вида видны в рендере PNG, но не входят в карты и JSON материала.</p>}
+        {settings.sceneBloom && <p className="text-[10px] text-[#8a8a92]">Ореол увеличивает нагрузку на GPU.</p>}
+        {(isAnimated(doc) || settings.sceneSparks || settings.sceneSmoke) && (
+          <Row label="Анимация">
+            <Seg<string> label="Анимация" value={settings.playing ? "on" : "off"} options={[["off", "Пауза"], ["on", "▶"]]} onChange={(v) => onSettings({ playing: v === "on" })} />
+          </Row>
+        )}
       </Section>
 
       {groups.map((g) => (

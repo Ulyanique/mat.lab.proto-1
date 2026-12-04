@@ -204,8 +204,8 @@ export class MaterialBaker {
     this.renderer.render(this.scene, this.cam);
   }
 
-  /** Запечь материал в карты. Возвращает true, если ревизия текстур изменилась. */
-  bake(doc: MaterialDoc): BakedMaps | null {
+  /** Запечь материал в карты. time — момент анимации (только для графов с нодой time, иначе игнорируется). */
+  bake(doc: MaterialDoc, time = 0): BakedMaps | null {
     const r = this.renderer;
     const prevRT = r.getRenderTarget();
     const prevAuto = r.autoClear;
@@ -229,8 +229,10 @@ export class MaterialBaker {
           glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: cr.fragment, uniforms: makeUniforms(cr.specs),
           depthTest: false, depthWrite: false, blending: THREE.NoBlending,
         });
+        if (cr.animated) this.bakeMat.uniforms.uTime = { value: 0 };
       }
       applyUniforms(this.bakeMat.uniforms, this.specs, doc, res);
+      if (cr.animated) this.bakeMat.uniforms.uTime.value = time;
       this.draw(this.bakeMat, this.rtA);
       const pu = this.postMat.uniforms;
       pu.tHeight.value = this.rtA!.textures[4];
@@ -269,6 +271,7 @@ export class MaterialBaker {
           glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: cr.fragment, uniforms: makeUniforms(cr.specs),
           depthTest: false, depthWrite: false, blending: THREE.NoBlending,
         });
+        if (cr.animated) this.prevMat.uniforms.uTime = { value: 0 };
       }
       applyUniforms(this.prevMat.uniforms, this.prevSpecs, doc, size);
       this.draw(this.prevMat, this.prevRT);
@@ -296,11 +299,14 @@ export class MaterialBaker {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext("2d")!;
+    const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
     for (const [name, tex, mode] of jobs) {
       this.blitMat.uniforms.tSrc.value = tex;
       this.blitMat.uniforms.uMode.value = mode;
       this.draw(this.blitMat, rt);
-      r.readRenderTargetPixels(rt, 0, 0, size, size, buf);
+      // асинхронный readback не блокирует главный поток (спиннер «…» успевает покраситься)
+      if (r.readRenderTargetPixelsAsync) await r.readRenderTargetPixelsAsync(rt, 0, 0, size, size, buf);
+      else r.readRenderTargetPixels(rt, 0, 0, size, size, buf);
       const img = ctx.createImageData(size, size);
       for (let y = 0; y < size; y++) {
         img.data.set(buf.subarray((size - 1 - y) * size * 4, (size - y) * size * 4), y * size * 4);
@@ -308,6 +314,7 @@ export class MaterialBaker {
       ctx.putImageData(img, 0, 0);
       const blob: Blob = await new Promise((res) => canvas.toBlob((b) => res(b!), "image/png"));
       files.push({ name: `${name}.png`, blob });
+      await yieldFrame();
     }
     rt.dispose();
     r.setRenderTarget(prevRT);

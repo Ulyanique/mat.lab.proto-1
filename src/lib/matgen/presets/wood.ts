@@ -1,4 +1,4 @@
-import { Mat, Ref } from "../builder";
+import { Mat, type Ref } from "../builder";
 import type { MaterialDoc } from "../types";
 
 interface WoodOpts {

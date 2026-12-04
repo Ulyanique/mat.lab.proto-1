@@ -3,7 +3,7 @@
  * Зависит только от three. См. README.md в этой папке.
  */
 export * from "./types";
-export { NODE_DEFS, NODE_LIST, defaultParams } from "./nodes";
+export { NODE_DEFS, NODE_LIST, defaultParams, isAnimated } from "./nodes";
 export { compile, hexToLinear, rgbToHex, hexToRgb, linearToSrgb, srgbToLinear } from "./compiler";
 export { MaterialBaker, type BakedMaps } from "./baker";
 export { applyMaterial, createMaterial } from "./material";

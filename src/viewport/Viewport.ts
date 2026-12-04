@@ -2,7 +2,10 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { MaterialBaker, applyMaterial, type MaterialDoc } from "@/lib/matgen";
+import { MaterialBaker, applyMaterial, isAnimated, type MaterialDoc } from "@/lib/matgen";
+import { normalizeSparkSettings, SparkParticles, SPARK_COUNT } from "./sparkParticles";
+import { DEFAULT_BLOOM_STRENGTH, normalizeBloomStrength, SceneBloom } from "./sceneBloom";
+import { DEFAULT_SMOKE_DENSITY, DEFAULT_SMOKE_SPEED, normalizeSmokeSettings, SmokeParticles } from "./smokeParticles";
 
 export type Shape = "sphere" | "cube" | "cylinder" | "torus" | "knot" | "plane";
 export type EnvName = "studio" | "softbox" | "daylight" | "sunset" | "overcast";
@@ -15,15 +18,32 @@ export interface ViewSettings {
   env: EnvName;
   resolution: number;
   autoRotate: boolean;
+  /** Пауза для ноды time и эффектов сцены. */
+  playing: boolean;
+  /** Искры — эффект предпросмотра, не входят в JSON и карты материала. */
+  sceneSparks: boolean;
+  sparkCount: number;
+  sparkSize: number;
+  sparkSpeed: number;
+  /** Постобработка итогового вида; не влияет на карты и JSON. */
+  sceneBloom: boolean;
+  bloomStrength: number;
+  /** Частицы дыма — только в сцене предпросмотра. */
+  sceneSmoke: boolean;
+  smokeDensity: number;
+  smokeSpeed: number;
   stage: Stage;
   backdrop: Backdrop;
   exposure: number;
   envIntensity: number;
   view: ViewMode;
 }
+const REDUCED_MOTION = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 export const DEFAULT_VIEW: ViewSettings = {
   shape: "sphere", env: "studio", resolution: 1024, autoRotate: false, stage: "checker", backdrop: "dark",
-  exposure: 0.85, envIntensity: 1, view: "final",
+  exposure: 0.85, envIntensity: 1, view: "final", playing: !REDUCED_MOTION, sceneSparks: false,
+  sparkCount: SPARK_COUNT, sparkSize: 1, sparkSpeed: 1, sceneBloom: false, bloomStrength: DEFAULT_BLOOM_STRENGTH,
+  sceneSmoke: false, smokeDensity: DEFAULT_SMOKE_DENSITY, smokeSpeed: DEFAULT_SMOKE_SPEED,
 };
 
 const DEBUG_VERT = /* glsl */ `
@@ -143,6 +163,9 @@ export class Viewport {
 
   private container: HTMLElement;
   private mesh: THREE.Mesh;
+  private sparkParticles: SparkParticles;
+  private smokeParticles: SmokeParticles | null = null;
+  private sceneBloom: SceneBloom | null = null;
   private material = new THREE.MeshPhysicalMaterial();
   private ground: THREE.Mesh;
   private groundMat: THREE.MeshStandardMaterial;
@@ -159,6 +182,15 @@ export class Viewport {
   private checker: THREE.CanvasTexture;
   private previewTarget: { node: string; out: string; kind: "float" | "color" | "uv" } | null = null;
   private disposed = false;
+  /** граф содержит ноду time (вычисляется в sync) */
+  private animated = false;
+  /** накопленные секунды анимации (замораживается на паузе) */
+  private animTime = 0;
+  /** Отдельные часы искр: смена скорости не скачком переставляет частицы. */
+  private sparkTime = 0;
+  /** Время дыма независимо от скорости искр и анимации материала. */
+  private smokeTime = 0;
+  private lastFrame = 0;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -200,6 +232,8 @@ export class Viewport {
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
     this.scene.add(this.mesh);
+    this.sparkParticles = new SparkParticles();
+    this.scene.add(this.sparkParticles.points);
 
     this.debugMat = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: DEBUG_VERT, fragmentShader: DEBUG_FRAG, side: THREE.DoubleSide,
@@ -237,6 +271,7 @@ export class Viewport {
     const w = this.container.clientWidth, h = this.container.clientHeight;
     if (!w || !h) return;
     this.renderer.setSize(w, h, false);
+    this.sceneBloom?.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.needsRender = true;
@@ -248,6 +283,14 @@ export class Viewport {
       const s = ENVS[name].build();
       t = this.pmrem.fromScene(s, name === "studio" ? 0.04 : 0).texture;
       this.envCache.set(name, t);
+      // PMREM забрал содержимое сцены — освобождаем её геометрию/материалы сразу
+      s.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.geometry) m.geometry.dispose();
+        const mat = m.material;
+        if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
+        else if (mat) mat.dispose();
+      });
     }
     return t;
   }
@@ -288,6 +331,18 @@ export class Viewport {
     this.groundMat.color.set(s.stage === "checker" ? 0xffffff : s.backdrop === "gray" ? 0x4a4a4e : 0x1e1e21);
     this.groundMat.needsUpdate = true;
     this.mesh.visible = !dbg;
+    this.sparkParticles.configure(s.sparkCount, s.sparkSize);
+    this.sparkParticles.points.visible = !dbg && s.sceneSparks;
+    if (this.sparkParticles.points.visible) this.sparkParticles.update(this.sparkTime);
+    // На картах дым скрыт. При включении в итоговом виде создаём его лениво.
+    if (s.sceneSmoke && !dbg && !this.smokeParticles) {
+      this.smokeParticles = new SmokeParticles();
+      this.scene.add(this.smokeParticles.points);
+    }
+    if (this.smokeParticles) {
+      this.smokeParticles.points.visible = !dbg && s.sceneSmoke && s.smokeDensity > 0;
+      if (this.smokeParticles.points.visible) this.smokeParticles.update(this.smokeTime, s.smokeDensity);
+    }
     this.debugPlane.visible = dbg;
     this.controls.autoRotate = s.autoRotate;
     this.controls.autoRotateSpeed = 1.2;
@@ -297,7 +352,19 @@ export class Viewport {
 
   set(partial: Partial<ViewSettings>) {
     const prevRes = this.settings.resolution;
-    this.settings = { ...this.settings, ...partial };
+    const next = { ...this.settings, ...partial };
+    this.settings = {
+      ...next, ...normalizeSparkSettings(next), ...normalizeSmokeSettings(next),
+      sceneBloom: next.sceneBloom === true, bloomStrength: normalizeBloomStrength(next.bloomStrength), sceneSmoke: next.sceneSmoke === true,
+    };
+    if (!this.settings.sceneSmoke && this.smokeParticles) {
+      this.smokeParticles.dispose();
+      this.smokeParticles = null;
+    }
+    if (!this.settings.sceneBloom && this.sceneBloom) {
+      this.sceneBloom.dispose();
+      this.sceneBloom = null;
+    }
     if (partial.resolution && partial.resolution !== prevRes) this.dirty = true;
     this.applySettings();
   }
@@ -344,7 +411,8 @@ export class Viewport {
     if (!this.doc) return;
     const t0 = performance.now();
     this.baker.error = null;
-    const maps = this.baker.bake(this.doc);
+    this.animated = isAnimated(this.doc);
+    const maps = this.baker.bake(this.doc, this.animated ? this.animTime : 0);
     if (maps) {
       const rep = REPEAT[this.settings.shape];
       applyMaterial(this.material, this.doc, maps, rep);
@@ -365,16 +433,51 @@ export class Viewport {
       this.dirty = false;
       this.sync();
     }
+    // анимация: перебейк на кадр (2 прохода), текстуры обновляются на месте —
+    // PBR-освещение/тени сохраняются. Экспорт карт всегда печётся при t=0 (bake по умолчанию).
+    const now = performance.now();
+    if (!this.lastFrame) this.lastFrame = now;
+    const sparkMoving = this.sparkParticles.points.visible && this.settings.sparkCount > 0 && this.settings.sparkSpeed > 0;
+    const smokeMoving = !!this.smokeParticles?.points.visible && this.settings.smokeSpeed > 0;
+    if (this.settings.playing && (this.animated || sparkMoving || smokeMoving)) {
+      const delta = (now - this.lastFrame) / 1000;
+      if (this.animated && this.doc) {
+        this.animTime += delta;
+        this.baker.bake(this.doc, this.animTime);
+      }
+      if (sparkMoving) {
+        this.sparkTime += delta * this.settings.sparkSpeed;
+        this.sparkParticles.update(this.sparkTime);
+      }
+      if (smokeMoving) {
+        this.smokeTime += delta * this.settings.smokeSpeed;
+        this.smokeParticles?.update(this.smokeTime, this.settings.smokeDensity);
+      }
+      this.needsRender = true;
+    }
+    this.lastFrame = now;
     if (this.settings.view !== "final") this.debugPlane.quaternion.copy(this.camera.quaternion);
     if (this.needsRender || moving || this.settings.autoRotate) {
       this.needsRender = false;
-      this.renderer.render(this.scene, this.camera);
+      this.renderScene();
     }
   };
 
-  /** Рендер текущего вида в PNG */
+  private renderScene() {
+    // Карты/превью нод никогда не проходят через ореол. Дорогие GPU-буферы
+    // создаются только при первом включении итогового вида.
+    if (this.settings.sceneBloom && this.settings.bloomStrength > 0 && this.settings.view === "final") {
+      this.sceneBloom ??= new SceneBloom(this.renderer, this.scene, this.camera);
+      this.sceneBloom.setStrength(this.settings.bloomStrength);
+      this.sceneBloom.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  /** Рендер текущего вида в PNG — тот же путь, что и на экране. */
   screenshot(): Promise<Blob> {
-    this.renderer.render(this.scene, this.camera);
+    this.renderScene();
     return new Promise((res) => this.renderer.domElement.toBlob((b) => res(b!), "image/png"));
   }
 
@@ -390,6 +493,21 @@ export class Viewport {
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     this.controls.dispose();
+    for (const t of this.envCache.values()) t.dispose();
+    this.envCache.clear();
+    this.mesh.geometry.dispose();
+    this.material.dispose();
+    this.sparkParticles.dispose();
+    this.smokeParticles?.dispose();
+    this.smokeParticles = null;
+    this.sceneBloom?.dispose();
+    this.sceneBloom = null;
+    this.ground.geometry.dispose();
+    this.groundMat.dispose();
+    this.checker.dispose();
+    this.debugPlane.geometry.dispose();
+    this.debugMat.dispose();
+    this.light.dispose();
     this.baker.dispose();
     this.pmrem.dispose();
     this.renderer.dispose();
