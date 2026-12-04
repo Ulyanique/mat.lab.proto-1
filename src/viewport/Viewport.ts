@@ -1,0 +1,398 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import { MaterialBaker, applyMaterial, type MaterialDoc } from "@/lib/matgen";
+
+export type Shape = "sphere" | "cube" | "cylinder" | "torus" | "knot" | "plane";
+export type EnvName = "studio" | "softbox" | "daylight" | "sunset" | "overcast";
+export type ViewMode = "final" | "color" | "normal" | "roughness" | "metalness" | "ao" | "height" | "emission" | "transmission" | "node";
+export type Stage = "none" | "floor" | "checker";
+export type Backdrop = "dark" | "gray" | "env";
+
+export interface ViewSettings {
+  shape: Shape;
+  env: EnvName;
+  resolution: number;
+  autoRotate: boolean;
+  stage: Stage;
+  backdrop: Backdrop;
+  exposure: number;
+  envIntensity: number;
+  view: ViewMode;
+}
+export const DEFAULT_VIEW: ViewSettings = {
+  shape: "sphere", env: "studio", resolution: 1024, autoRotate: false, stage: "checker", backdrop: "dark",
+  exposure: 0.85, envIntensity: 1, view: "final",
+};
+
+const DEBUG_VERT = /* glsl */ `
+in vec3 position; in vec2 uv; out vec2 vUv;
+uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix;
+void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const DEBUG_FRAG = /* glsl */ `
+precision highp float; precision highp sampler2D;
+in vec2 vUv; out vec4 oColor;
+uniform sampler2D tMap; uniform float uMode; uniform float uRepeat;
+vec3 enc(vec3 c){ return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+void main(){
+  vec4 c = texture(tMap, vUv * uRepeat);
+  int m = int(uMode + 0.5); vec3 v = c.rgb;
+  if (m == 0) v = enc(clamp(c.rgb, 0.0, 1.0));
+  else if (m == 2) v = vec3(c.r);
+  else if (m == 3) v = vec3(c.g);
+  else if (m == 4) v = vec3(c.b);
+  oColor = vec4(clamp(v, 0.0, 1.0), 1.0);
+}`;
+
+const REPEAT: Record<Shape, [number, number]> = {
+  sphere: [2, 1], cube: [1, 1], cylinder: [3, 1], torus: [3, 1], knot: [8, 1], plane: [1, 1],
+};
+
+function makeGeometry(shape: Shape): THREE.BufferGeometry {
+  switch (shape) {
+    case "sphere": return new THREE.SphereGeometry(1, 192, 128);
+    case "cube": return new RoundedBoxGeometry(1.5, 1.5, 1.5, 8, 0.07);
+    case "cylinder": return new THREE.CylinderGeometry(0.8, 0.8, 1.8, 160, 64);
+    case "torus": return new THREE.TorusGeometry(0.85, 0.38, 128, 256);
+    case "knot": return new THREE.TorusKnotGeometry(0.72, 0.27, 400, 64);
+    case "plane": return new THREE.PlaneGeometry(2.4, 2.4, 160, 160);
+  }
+}
+
+function gradientSky(top: string, horizon: string, ground: string) {
+  return new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    uniforms: { top: { value: new THREE.Color(top) }, hor: { value: new THREE.Color(horizon) }, gnd: { value: new THREE.Color(ground) } },
+    vertexShader: "varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
+    fragmentShader: `varying vec3 vD; uniform vec3 top; uniform vec3 hor; uniform vec3 gnd;
+      void main(){ float y = vD.y; vec3 c = mix(hor, top, pow(clamp(y, 0.0, 1.0), 0.55)); c = mix(c, gnd, smoothstep(0.0, -0.25, y)); gl_FragColor = vec4(c, 1.0); }`,
+  });
+}
+function panel(scene: THREE.Scene, pos: [number, number, number], size: [number, number], intensity: number, color = "#ffffff") {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(size[0], size[1]), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(intensity), side: THREE.DoubleSide }));
+  m.position.set(...pos);
+  m.lookAt(0, 0, 0);
+  scene.add(m);
+}
+function sun(scene: THREE.Scene, dir: THREE.Vector3, color: string, intensity: number, r = 2.2) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 16), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(intensity) }));
+  m.position.copy(dir.clone().normalize().multiplyScalar(40));
+  scene.add(m);
+}
+
+interface EnvDef {
+  build: () => THREE.Scene;
+  light: { dir: [number, number, number]; color: string; intensity: number };
+}
+const ENVS: Record<EnvName, EnvDef> = {
+  studio: { build: () => new RoomEnvironment() as unknown as THREE.Scene, light: { dir: [-3, 5, 4], color: "#ffffff", intensity: 0.9 } },
+  softbox: {
+    build: () => {
+      const s = new THREE.Scene();
+      s.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), gradientSky("#16161a", "#0b0b0d", "#050506")));
+      panel(s, [-9, 8, 10], [9, 6], 14);
+      panel(s, [11, 5, -6], [1.6, 12], 28, "#dfeaff");
+      panel(s, [9, 0, 9], [5, 5], 3, "#ffe9d2");
+      panel(s, [0, 14, 0], [10, 10], 4);
+      return s;
+    },
+    light: { dir: [-3, 5, 4], color: "#ffffff", intensity: 1 },
+  },
+  daylight: {
+    build: () => {
+      const s = new THREE.Scene();
+      s.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), gradientSky("#3f7fd4", "#c4daf2", "#55544f")));
+      sun(s, new THREE.Vector3(0.5, 0.7, 0.45), "#fff0d8", 90);
+      return s;
+    },
+    light: { dir: [4, 7, 4.5], color: "#fff1dc", intensity: 1.8 },
+  },
+  sunset: {
+    build: () => {
+      const s = new THREE.Scene();
+      s.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), gradientSky("#232d5c", "#ff9a5c", "#2a1f22")));
+      sun(s, new THREE.Vector3(0.8, 0.14, 0.5), "#ff8a3a", 80, 3);
+      return s;
+    },
+    light: { dir: [8, 1.5, 5], color: "#ff9a55", intensity: 1.6 },
+  },
+  overcast: {
+    build: () => {
+      const s = new THREE.Scene();
+      s.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), gradientSky("#aab1b9", "#d0d4d7", "#6e6c68")));
+      return s;
+    },
+    light: { dir: [2, 8, 3], color: "#ffffff", intensity: 0.35 },
+  },
+};
+
+export interface BakeInfo {
+  ms: number;
+  error: string | null;
+}
+
+export class Viewport {
+  renderer: THREE.WebGLRenderer;
+  baker: MaterialBaker;
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(32, 1, 0.1, 200);
+  controls: OrbitControls;
+  settings: ViewSettings = { ...DEFAULT_VIEW };
+  onBake?: (i: BakeInfo) => void;
+
+  private container: HTMLElement;
+  private mesh: THREE.Mesh;
+  private material = new THREE.MeshPhysicalMaterial();
+  private ground: THREE.Mesh;
+  private groundMat: THREE.MeshStandardMaterial;
+  private light = new THREE.DirectionalLight(0xffffff, 1);
+  private pmrem: THREE.PMREMGenerator;
+  private envCache = new Map<EnvName, THREE.Texture>();
+  private debugPlane: THREE.Mesh;
+  private debugMat: THREE.RawShaderMaterial;
+  private doc: MaterialDoc | null = null;
+  private dirty = true;
+  private needsRender = true;
+  private raf = 0;
+  private ro: ResizeObserver;
+  private checker: THREE.CanvasTexture;
+  private previewTarget: { node: string; out: string; kind: "float" | "color" | "uv" } | null = null;
+  private disposed = false;
+
+  constructor(container: HTMLElement) {
+    this.container = container;
+    const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
+    r.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = THREE.PCFShadowMap;
+    r.domElement.style.cssText = "width:100%;height:100%;display:block;outline:none";
+    container.appendChild(r.domElement);
+    this.renderer = r;
+    this.baker = new MaterialBaker(r);
+    this.pmrem = new THREE.PMREMGenerator(r);
+
+    this.camera.position.set(0, 0.5, 5.2);
+    this.controls = new OrbitControls(this.camera, r.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.minDistance = 1.8;
+    this.controls.maxDistance = 14;
+    this.controls.addEventListener("change", () => (this.needsRender = true));
+
+    this.light.castShadow = true;
+    this.light.shadow.mapSize.set(2048, 2048);
+    const sc = this.light.shadow.camera;
+    sc.left = sc.bottom = -4; sc.right = sc.top = 4; sc.near = 0.5; sc.far = 30;
+    this.light.shadow.bias = -0.0004;
+    this.light.shadow.normalBias = 0.03;
+    this.light.shadow.radius = 5;
+    this.scene.add(this.light);
+
+    this.checker = this.makeChecker();
+    this.groundMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75, metalness: 0 });
+    this.ground = new THREE.Mesh(new THREE.CircleGeometry(60, 64).rotateX(-Math.PI / 2), this.groundMat);
+    this.ground.receiveShadow = true;
+    this.scene.add(this.ground);
+
+    this.mesh = new THREE.Mesh(makeGeometry("sphere"), this.material);
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
+    this.scene.add(this.mesh);
+
+    this.debugMat = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: DEBUG_VERT, fragmentShader: DEBUG_FRAG, side: THREE.DoubleSide,
+      uniforms: { tMap: { value: null }, uMode: { value: 0 }, uRepeat: { value: 2 } },
+    });
+    this.debugPlane = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), this.debugMat);
+    this.debugPlane.visible = false;
+    this.scene.add(this.debugPlane);
+
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(container);
+    this.resize();
+    this.applySettings(true);
+    this.loop();
+  }
+
+  private makeChecker() {
+    const c = document.createElement("canvas");
+    c.width = c.height = 512;
+    const x = c.getContext("2d")!;
+    for (let j = 0; j < 8; j++)
+      for (let i = 0; i < 8; i++) {
+        x.fillStyle = (i + j) % 2 ? "#4b4b50" : "#2a2a2d";
+        x.fillRect(i * 64, j * 64, 64, 64);
+      }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(20, 20);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 16;
+    return t;
+  }
+
+  private resize() {
+    const w = this.container.clientWidth, h = this.container.clientHeight;
+    if (!w || !h) return;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.needsRender = true;
+  }
+
+  private getEnv(name: EnvName) {
+    let t = this.envCache.get(name);
+    if (!t) {
+      const s = ENVS[name].build();
+      t = this.pmrem.fromScene(s, name === "studio" ? 0.04 : 0).texture;
+      this.envCache.set(name, t);
+    }
+    return t;
+  }
+
+  private shape: Shape | null = null;
+  private applySettings(force = false) {
+    const s = this.settings;
+    if (force || this.shape !== s.shape) {
+      this.mesh.geometry.dispose();
+      this.mesh.geometry = makeGeometry(s.shape);
+      this.mesh.geometry.computeBoundingBox();
+      this.ground.position.y = this.mesh.geometry.boundingBox!.min.y - 0.002;
+      this.shape = s.shape;
+      this.dirty = true;
+    }
+    const env = this.getEnv(s.env);
+    this.scene.environment = env;
+    this.scene.environmentIntensity = s.envIntensity;
+    const ld = ENVS[s.env].light;
+    this.light.position.set(...ld.dir);
+    this.light.color.set(ld.color);
+    this.light.intensity = ld.intensity * Math.min(1.5, Math.max(0.2, s.envIntensity));
+    this.renderer.toneMappingExposure = s.exposure;
+    this.baker.setResolution(s.resolution);
+    const bgCol = s.backdrop === "gray" ? 0x3a3a3d : 0x0e0e10;
+    if (s.backdrop === "env") {
+      this.scene.background = env;
+      this.scene.backgroundBlurriness = 0.35;
+      this.scene.fog = null;
+    } else {
+      this.scene.background = new THREE.Color(bgCol);
+      this.scene.backgroundBlurriness = 0;
+      this.scene.fog = new THREE.Fog(bgCol, 12, 38);
+    }
+    const dbg = s.view !== "final";
+    this.ground.visible = !dbg && s.stage !== "none";
+    this.groundMat.map = s.stage === "checker" ? this.checker : null;
+    this.groundMat.color.set(s.stage === "checker" ? 0xffffff : s.backdrop === "gray" ? 0x4a4a4e : 0x1e1e21);
+    this.groundMat.needsUpdate = true;
+    this.mesh.visible = !dbg;
+    this.debugPlane.visible = dbg;
+    this.controls.autoRotate = s.autoRotate;
+    this.controls.autoRotateSpeed = 1.2;
+    if (dbg) this.updateDebug();
+    this.needsRender = true;
+  }
+
+  set(partial: Partial<ViewSettings>) {
+    const prevRes = this.settings.resolution;
+    this.settings = { ...this.settings, ...partial };
+    if (partial.resolution && partial.resolution !== prevRes) this.dirty = true;
+    this.applySettings();
+  }
+
+  setDoc(doc: MaterialDoc) {
+    this.doc = doc;
+    this.dirty = true;
+  }
+
+  /** выбрать ноду для режима «node» */
+  setPreviewNode(node: string | null, out = "", kind: "float" | "color" | "uv" = "float") {
+    this.previewTarget = node ? { node, out, kind } : null;
+    if (this.settings.view === "node") this.dirty = true;
+  }
+
+  private updateDebug() {
+    const m = this.baker.maps;
+    const v = this.settings.view;
+    if (!m || !this.doc) return;
+    let tex: THREE.Texture | null = null;
+    let mode = 0;
+    switch (v) {
+      case "color": tex = m.color; mode = 0; break;
+      case "normal": tex = m.normal; mode = 1; break;
+      case "roughness": tex = m.orm; mode = 3; break;
+      case "metalness": tex = m.orm; mode = 4; break;
+      case "ao": tex = m.orm; mode = 2; break;
+      case "height": tex = m.height; mode = 2; break;
+      case "emission": tex = m.emissive; mode = 0; break;
+      case "transmission": tex = m.transmission; mode = 2; break;
+      case "node":
+        if (this.previewTarget) {
+          tex = this.baker.previewNode(this.doc, this.previewTarget.node, this.previewTarget.out);
+          mode = this.previewTarget.kind === "color" ? 0 : 1;
+        }
+        break;
+    }
+    this.debugMat.uniforms.tMap.value = tex;
+    this.debugMat.uniforms.uMode.value = mode;
+    this.debugPlane.visible = !!tex;
+  }
+
+  private sync() {
+    if (!this.doc) return;
+    const t0 = performance.now();
+    this.baker.error = null;
+    const maps = this.baker.bake(this.doc);
+    if (maps) {
+      const rep = REPEAT[this.settings.shape];
+      applyMaterial(this.material, this.doc, maps, rep);
+      this.mesh.castShadow = this.doc.phys.transmission <= 0;
+    }
+    if (this.settings.view !== "final") this.updateDebug();
+    // ошибки шейдера появляются при первом рендере — проверим после него
+    const ms = performance.now() - t0;
+    this.onBake?.({ ms, error: this.baker.error });
+    this.needsRender = true;
+  }
+
+  private loop = () => {
+    if (this.disposed) return;
+    this.raf = requestAnimationFrame(this.loop);
+    const moving = this.controls.update();
+    if (this.dirty) {
+      this.dirty = false;
+      this.sync();
+    }
+    if (this.settings.view !== "final") this.debugPlane.quaternion.copy(this.camera.quaternion);
+    if (this.needsRender || moving || this.settings.autoRotate) {
+      this.needsRender = false;
+      this.renderer.render(this.scene, this.camera);
+    }
+  };
+
+  /** Рендер текущего вида в PNG */
+  screenshot(): Promise<Blob> {
+    this.renderer.render(this.scene, this.camera);
+    return new Promise((res) => this.renderer.domElement.toBlob((b) => res(b!), "image/png"));
+  }
+
+  async exportMaps(size: number) {
+    if (!this.doc) return [];
+    const files = await this.baker.exportMaps(this.doc, size);
+    this.dirty = true;
+    return files;
+  }
+
+  dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    this.ro.disconnect();
+    this.controls.dispose();
+    this.baker.dispose();
+    this.pmrem.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}

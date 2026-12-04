@@ -1,0 +1,41 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #0c0c0d;
+  --panel: #131315;
+  --panel2: #18181b;
+  --line: #26262a;
+  --line2: #34343a;
+  --fg: #d9d9dc;
+  --dim: #8a8a92;
+  --faint: #55555c;
+  --accent: #f2f2f3;
+}
+html, body, #root { height: 100%; margin: 0; background: var(--bg); color: var(--fg); overflow: hidden; }
+body { font-family: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 12px; -webkit-font-smoothing: antialiased; }
+* { box-sizing: border-box; }
+::selection { background: #ffffff33; }
+button { font: inherit; color: inherit; cursor: pointer; }
+input, select { font: inherit; color: inherit; }
+select { appearance: none; background: var(--panel2); border: 1px solid var(--line); border-radius: 2px; padding: 0 6px; height: 18px; outline: none; width: 100%; }
+select option { background: #1b1b1e; }
+input[type="color"] { appearance: none; -webkit-appearance: none; border: 1px solid var(--line2); padding: 0; background: none; width: 26px; height: 16px; border-radius: 2px; cursor: pointer; }
+input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+input[type="color"]::-webkit-color-swatch { border: none; border-radius: 1px; }
+.btn { height: 26px; padding: 0 10px; border: 1px solid var(--line2); background: transparent; border-radius: 2px; color: var(--fg); white-space: nowrap; letter-spacing: .02em; }
+.btn:hover { background: #ffffff10; border-color: #55555c; }
+.btn:active { background: #ffffff1c; }
+.btn.primary { background: var(--accent); color: #0c0c0d; border-color: var(--accent); font-weight: 600; }
+.btn.primary:hover { background: #fff; }
+.btn:disabled { opacity: .35; pointer-events: none; }
+.lbl { font-size: 10px; text-transform: uppercase; letter-spacing: .09em; color: var(--dim); }
+.scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.scroll::-webkit-scrollbar-thumb { background: #2c2c31; border-radius: 4px; }
+.scroll::-webkit-scrollbar-track { background: transparent; }
+.sock { position: absolute; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--bg); cursor: crosshair; z-index: 3; }
+.sock:hover { transform: scale(1.35); }
+.seg { display: flex; border: 1px solid var(--line2); border-radius: 2px; overflow: hidden; }
+.seg > button { flex: 1; height: 22px; background: transparent; border: 0; border-right: 1px solid var(--line); color: var(--dim); font-size: 11px; padding: 0 4px; }
+.seg > button:last-child { border-right: 0; }
+.seg > button:hover { color: var(--fg); background: #ffffff0c; }
+.seg > button.on { background: var(--accent); color: #0c0c0d; font-weight: 600; }

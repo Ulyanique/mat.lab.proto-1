@@ -1,0 +1,348 @@
+import JSZip from "jszip";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { NODE_DEFS, cloneDoc, getPresets, makeRng, normalizeDoc, varyDoc, type MaterialDoc } from "@/lib/matgen";
+import { DEFAULT_VIEW, type BakeInfo, type Viewport, type ViewSettings } from "@/viewport/Viewport";
+import GraphEditor from "@/ui/GraphEditor";
+import { Inspector, Library } from "@/ui/panels";
+import ViewportPanel from "@/ui/ViewportPanel";
+
+const LS_DOC = "procmat.doc.v1";
+const LS_USER = "procmat.user.v1";
+const LS_VIEW = "procmat.view.v1";
+
+function load<T>(key: string): T | null {
+  try {
+    const s = localStorage.getItem(key);
+    return s ? (JSON.parse(s) as T) : null;
+  } catch {
+    return null;
+  }
+}
+function download(blob: Blob, name: string) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, "_").replace(/^_|_$/g, "") || "material";
+
+export default function App() {
+  const presets = useMemo(() => getPresets(), []);
+  const initial = useMemo(() => {
+    const saved = load<MaterialDoc>(LS_DOC);
+    if (saved) {
+      try {
+        return normalizeDoc(saved);
+      } catch {
+        /* ignore */
+      }
+    }
+    return cloneDoc(presets.find((p) => p.id === "wood_oak") ?? presets[0]);
+  }, [presets]);
+
+  const [doc, setDoc] = useState<MaterialDoc>(initial);
+  const docRef = useRef(doc);
+  const past = useRef<MaterialDoc[]>([]);
+  const future = useRef<MaterialDoc[]>([]);
+  const last = useRef<{ key?: string; t: number }>({ t: 0 });
+  const [, bump] = useState(0);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ id: string; out: string; kind: "float" | "color" | "uv" } | null>(null);
+  const [settings, setSettings] = useState<ViewSettings>(() => ({ ...DEFAULT_VIEW, ...(load<Partial<ViewSettings>>(LS_VIEW) ?? {}), view: "final" }));
+  const [user, setUser] = useState<MaterialDoc[]>(() => {
+    const u = load<MaterialDoc[]>(LS_USER) ?? [];
+    return u.flatMap((d) => {
+      try {
+        return [normalizeDoc(d)];
+      } catch {
+        return [];
+      }
+    });
+  });
+  const [info, setInfo] = useState<BakeInfo>({ ms: 0, error: null });
+  const [exportSize, setExportSize] = useState(2048);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState("");
+  const [split, setSplit] = useState(0.55);
+  const vp = useRef<Viewport | null>(null);
+  const rng = useRef(makeRng((Math.random() * 2 ** 32) >>> 0));
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const say = useCallback((m: string) => {
+    setToast(m);
+    setTimeout(() => setToast((t) => (t === m ? "" : t)), 2200);
+  }, []);
+
+  const commit = useCallback((next: MaterialDoc, key?: string) => {
+    const now = Date.now();
+    if (!(key && last.current.key === key && now - last.current.t < 700)) {
+      past.current.push(docRef.current);
+      if (past.current.length > 120) past.current.shift();
+    }
+    last.current = { key, t: now };
+    future.current = [];
+    docRef.current = next;
+    setDoc(next);
+  }, []);
+
+  const edit = useCallback(
+    (fn: (d: MaterialDoc) => void, key?: string) => {
+      const next = cloneDoc(docRef.current);
+      fn(next);
+      commit(next, key);
+    },
+    [commit],
+  );
+
+  const undo = useCallback(() => {
+    const p = past.current.pop();
+    if (!p) return;
+    future.current.push(docRef.current);
+    docRef.current = p;
+    last.current = { t: 0 };
+    setDoc(p);
+    bump((x) => x + 1);
+  }, []);
+  const redo = useCallback(() => {
+    const n = future.current.pop();
+    if (!n) return;
+    past.current.push(docRef.current);
+    docRef.current = n;
+    last.current = { t: 0 };
+    setDoc(n);
+    bump((x) => x + 1);
+  }, []);
+
+  const baseId = useRef(initial.id);
+  const loadMaterial = useCallback(
+    (d: MaterialDoc, vary = false) => {
+      const next = vary ? varyDoc(d, rng.current, 1) : cloneDoc(d);
+      baseId.current = d.id;
+      setSelected(null);
+      setPreview(null);
+      commit(next);
+    },
+    [commit],
+  );
+  const variation = useCallback(() => {
+    const next = varyDoc(docRef.current, rng.current, 1);
+    commit(next);
+  }, [commit]);
+  const randomMaterial = useCallback(() => {
+    const pool = presets.filter((p) => p.id !== docRef.current.id);
+    loadMaterial(pool[Math.floor(rng.current.next() * pool.length)], true);
+  }, [presets, loadMaterial]);
+
+  // hotkeys
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA") return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        e.shiftKey ? redo() : undo();
+      } else if (mod && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+      } else if (!mod && e.key.toLowerCase() === "v") variation();
+      else if (!mod && e.key.toLowerCase() === "r") randomMaterial();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [undo, redo, variation, randomMaterial]);
+
+  // persistence
+  useEffect(() => {
+    const t = setTimeout(() => localStorage.setItem(LS_DOC, JSON.stringify(doc)), 500);
+    return () => clearTimeout(t);
+  }, [doc]);
+  useEffect(() => localStorage.setItem(LS_USER, JSON.stringify(user)), [user]);
+  useEffect(() => localStorage.setItem(LS_VIEW, JSON.stringify(settings)), [settings]);
+
+  // сигнатура содержимого (без позиций нод) — чтобы не перезапекать при перемещении
+  const sig = useMemo(() => JSON.stringify([doc.phys, doc.nodes.map((n) => [n.id, n.type, n.params, n.inputs])]), [doc]);
+
+  const onSettings = useCallback((p: Partial<ViewSettings>) => setSettings((s) => ({ ...s, ...p })), []);
+
+  const onPreview = useCallback(
+    (id: string | null, out?: string) => {
+      if (!id) {
+        setPreview(null);
+        setSettings((s) => (s.view === "node" ? { ...s, view: "final" } : s));
+        return;
+      }
+      const n = docRef.current.nodes.find((x) => x.id === id);
+      const d = n && NODE_DEFS[n.type];
+      const o = d?.outputs.find((x) => x.name === out) ?? d?.outputs[0];
+      setPreview({ id, out: o?.name ?? "", kind: o?.kind ?? "float" });
+      setSettings((s) => ({ ...s, view: "node" }));
+    },
+    [],
+  );
+
+  // ---- действия ----
+  const saveUser = () => {
+    const c = cloneDoc(docRef.current);
+    c.id = "user_" + Date.now().toString(36);
+    c.category = "Мои";
+    setUser((u) => [c, ...u]);
+    say("Сохранено в «Мои»");
+  };
+  const exportJson = () => {
+    download(new Blob([JSON.stringify(docRef.current, null, 2)], { type: "application/json" }), `${slug(docRef.current.name)}.procmat.json`);
+  };
+  const exportLibrary = () => {
+    download(new Blob([JSON.stringify([...user, ...presets], null, 2)], { type: "application/json" }), "procmat-library.json");
+  };
+  const copyJson = async () => {
+    await navigator.clipboard.writeText(JSON.stringify(docRef.current, null, 2));
+    say("JSON скопирован");
+  };
+  const importText = (text: string) => {
+    try {
+      const j = JSON.parse(text);
+      if (Array.isArray(j)) {
+        const docs = j.map((x) => normalizeDoc(x));
+        const fresh = docs.filter((d) => !presets.some((p) => p.id === d.id)).map((d) => ({ ...d, category: d.category || "Мои" }));
+        if (fresh.length) setUser((u) => [...fresh, ...u.filter((x) => !fresh.some((f) => f.id === x.id))]);
+        if (docs[0]) loadMaterial(docs[0]);
+        say(`Импортировано материалов: ${docs.length}`);
+      } else {
+        loadMaterial(normalizeDoc(j));
+        say("Материал загружен");
+      }
+    } catch (e) {
+      say("Ошибка импорта: " + (e as Error).message);
+    }
+  };
+  const exportZip = async () => {
+    if (!vp.current) return;
+    setBusy(true);
+    try {
+      await new Promise((r) => setTimeout(r, 30));
+      const files = await vp.current.exportMaps(exportSize);
+      const zip = new JSZip();
+      const d = docRef.current;
+      files.forEach((f) => zip.file(f.name, f.blob));
+      zip.file("material.procmat.json", JSON.stringify(d, null, 2));
+      download(await zip.generateAsync({ type: "blob" }), `${slug(d.name)}_${exportSize}.zip`);
+    } catch (e) {
+      say("Ошибка экспорта: " + (e as Error).message);
+    }
+    setBusy(false);
+  };
+  const screenshot = async () => {
+    if (!vp.current) return;
+    download(await vp.current.screenshot(), `${slug(docRef.current.name)}_render.png`);
+  };
+
+  const dragSplit = useRef<{ y: number; s: number; h: number } | null>(null);
+
+  return (
+    <div className="grid h-full" style={{ gridTemplateRows: "44px 1fr", gridTemplateColumns: "224px 1fr 268px" }}>
+      {/* HEADER */}
+      <header className="col-span-3 flex items-center gap-2 border-b border-[#26262a] bg-[#131315] px-3">
+        <div className="mr-2 flex items-baseline gap-2">
+          <span className="text-[13px] font-bold tracking-[0.28em] text-white">PROCMAT</span>
+          <span className="text-[10px] text-[#55555c]">procedural materials</span>
+        </div>
+        <button className="btn" onClick={undo} disabled={!past.current.length} title="Ctrl+Z">↶</button>
+        <button className="btn" onClick={redo} disabled={!future.current.length} title="Ctrl+Shift+Z">↷</button>
+        <div className="mx-1 h-5 w-px bg-[#26262a]" />
+        <button className="btn primary" onClick={variation} title="V — новая вариация текущего материала">Вариация</button>
+        <button className="btn primary" onClick={randomMaterial} title="R — случайный материал со случайной вариацией">Случайный материал</button>
+        <div className="mx-1 h-5 w-px bg-[#26262a]" />
+        <button className="btn" onClick={saveUser}>В «Мои»</button>
+        <button className="btn" onClick={() => fileRef.current?.click()}>Импорт JSON</button>
+        <button
+          className="btn"
+          onClick={async () => importText(await navigator.clipboard.readText().catch(() => ""))}
+          title="Вставить материал из буфера обмена"
+        >
+          Из буфера
+        </button>
+        <button className="btn" onClick={exportLibrary} title="Скачать всю библиотеку одним JSON">Библиотека JSON</button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".json,application/json"
+          hidden
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            if (f) importText(await f.text());
+            e.target.value = "";
+          }}
+        />
+        <div className="ml-auto flex min-w-0 items-center gap-3 text-[10px] text-[#8a8a92]">
+          {toast && <span className="text-white">{toast}</span>}
+          {info.error ? (
+            <span className="max-w-[420px] truncate text-[#ff7b72]" title={info.error}>
+              Ошибка шейдера: {info.error.split("\n")[0]}
+            </span>
+          ) : (
+            <span className="tabular-nums">
+              bake {info.ms.toFixed(1)} мс · {settings.resolution}² · {doc.nodes.length} нод
+            </span>
+          )}
+        </div>
+      </header>
+
+      {/* LIBRARY */}
+      <aside className="min-h-0 border-r border-[#26262a] bg-[#131315]">
+        <Library presets={presets} user={user} currentId={baseId.current === doc.id ? doc.id : baseId.current} onPick={(d) => loadMaterial(d)} onDeleteUser={(id) => setUser((u) => u.filter((x) => x.id !== id))} />
+      </aside>
+
+      {/* CENTER */}
+      <main
+        className="relative flex min-h-0 min-w-0 flex-col"
+        onPointerMove={(e) => {
+          const d = dragSplit.current;
+          if (!d) return;
+          setSplit(Math.min(0.85, Math.max(0.2, d.s + (e.clientY - d.y) / d.h)));
+        }}
+        onPointerUp={() => (dragSplit.current = null)}
+      >
+        <div style={{ height: `${split * 100}%` }} className="min-h-0">
+          <ViewportPanel
+            doc={doc}
+            sig={sig}
+            settings={settings}
+            onSettings={onSettings}
+            preview={preview}
+            onReady={(v) => (vp.current = v)}
+            onBake={setInfo}
+          />
+        </div>
+        <div
+          className="z-10 h-[5px] shrink-0 cursor-row-resize border-y border-[#26262a] bg-[#131315] hover:bg-[#2a2a2e]"
+          onPointerDown={(e) => {
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+            dragSplit.current = { y: e.clientY, s: split, h: (e.currentTarget.parentElement as HTMLElement).clientHeight };
+          }}
+        />
+        <div className="min-h-0 flex-1">
+          <GraphEditor doc={doc} selected={selected} previewId={preview?.id ?? null} onSelect={setSelected} onEdit={edit} onPreview={onPreview} />
+        </div>
+      </main>
+
+      {/* INSPECTOR */}
+      <aside className="min-h-0 border-l border-[#26262a] bg-[#131315]">
+        <Inspector
+          doc={doc}
+          onEdit={edit}
+          settings={settings}
+          onSettings={onSettings}
+          exportSize={exportSize}
+          setExportSize={setExportSize}
+          onExportZip={exportZip}
+          onExportJson={exportJson}
+          onCopyJson={copyJson}
+          onScreenshot={screenshot}
+          busy={busy}
+        />
+      </aside>
+    </div>
+  );
+}

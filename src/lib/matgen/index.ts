@@ -1,0 +1,15 @@
+/**
+ * PROCMAT — переиспользуемая библиотека процедурных PBR-материалов.
+ * Зависит только от three. См. README.md в этой папке.
+ */
+export * from "./types";
+export { NODE_DEFS, NODE_LIST, defaultParams } from "./nodes";
+export { compile, hexToLinear, rgbToHex, hexToRgb, linearToSrgb, srgbToLinear } from "./compiler";
+export { MaterialBaker, type BakedMaps } from "./baker";
+export { applyMaterial, createMaterial } from "./material";
+export { varyDoc, makeRng, cloneDoc, jitterColor, lerpColor } from "./vary";
+export { autoLayout, nodeHeight } from "./layout";
+export { Mat, Ref } from "./builder";
+export { getPresets, getPreset, getCategories } from "./presets";
+export { normalizeDoc } from "./normalize";
+export * from "./graphOps";
