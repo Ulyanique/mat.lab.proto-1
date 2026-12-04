@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { RampStop } from "@/lib/matgen";
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -130,10 +130,9 @@ export function RampEditor({ stops, onChange }: { stops: RampStop[]; onChange: (
   const drag = useRef<number | null>(null);
   const sorted = stops.map((s, i) => ({ ...s, i })).sort((a, b) => a.pos - b.pos);
   const css = `linear-gradient(90deg, ${sorted.map((s) => `${s.color} ${s.pos * 100}%`).join(", ")})`;
-  const cur = stops[Math.min(sel, stops.length - 1)];
-  useEffect(() => {
-    if (sel >= stops.length) setSel(Math.max(0, stops.length - 1));
-  }, [stops.length, sel]);
+  // индекс зажимаем на уровне значения — без effect'а и каскадных рендеров
+  const selIdx = Math.min(sel, stops.length - 1);
+  const cur = stops[selIdx];
 
   const posFrom = (cx: number) => {
     const r = bar.current!.getBoundingClientRect();
@@ -158,7 +157,7 @@ export function RampEditor({ stops, onChange }: { stops: RampStop[]; onChange: (
           <div
             key={i}
             className="absolute -bottom-[5px] h-[10px] w-[8px] -ml-[4px] cursor-ew-resize"
-            style={{ left: `${s.pos * 100}%`, background: s.color, border: `1.5px solid ${i === sel ? "#fff" : "#000"}`, borderRadius: 1, zIndex: i === sel ? 2 : 1 }}
+            style={{ left: `${s.pos * 100}%`, background: s.color, border: `1.5px solid ${i === selIdx ? "#fff" : "#000"}`, borderRadius: 1, zIndex: i === selIdx ? 2 : 1 }}
             onPointerDown={(e) => {
               e.stopPropagation();
               (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -175,16 +174,16 @@ export function RampEditor({ stops, onChange }: { stops: RampStop[]; onChange: (
         ))}
       </div>
       <div className="mt-[9px] flex items-center gap-1">
-        {cur && <input type="color" value={cur.color} onChange={(e) => onChange(stops.map((x, k) => (k === sel ? { ...x, color: e.target.value } : x)))} />}
+        {cur && <input type="color" value={cur.color} onChange={(e) => onChange(stops.map((x, k) => (k === selIdx ? { ...x, color: e.target.value } : x)))} />}
         {cur && (
           <div className="w-[52px]">
-            <NumberField value={cur.pos} min={0} max={1} step={0.001} onChange={(v) => onChange(stops.map((x, k) => (k === sel ? { ...x, pos: v } : x)))} bar={false} />
+            <NumberField value={cur.pos} min={0} max={1} step={0.001} onChange={(v) => onChange(stops.map((x, k) => (k === selIdx ? { ...x, pos: v } : x)))} bar={false} />
           </div>
         )}
         <button
           className="h-[16px] px-1.5 text-[10px] border border-[#34343a] rounded-[2px] text-[#8a8a92] hover:text-white"
           disabled={stops.length <= 2}
-          onClick={() => stops.length > 2 && onChange(stops.filter((_, k) => k !== sel))}
+          onClick={() => stops.length > 2 && onChange(stops.filter((_, k) => k !== selIdx))}
         >
           −
         </button>

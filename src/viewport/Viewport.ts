@@ -248,6 +248,14 @@ export class Viewport {
       const s = ENVS[name].build();
       t = this.pmrem.fromScene(s, name === "studio" ? 0.04 : 0).texture;
       this.envCache.set(name, t);
+      // PMREM забрал содержимое сцены — освобождаем её геометрию/материалы сразу
+      s.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.geometry) m.geometry.dispose();
+        const mat = m.material;
+        if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
+        else if (mat) mat.dispose();
+      });
     }
     return t;
   }
@@ -390,6 +398,16 @@ export class Viewport {
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     this.controls.dispose();
+    for (const t of this.envCache.values()) t.dispose();
+    this.envCache.clear();
+    this.mesh.geometry.dispose();
+    this.material.dispose();
+    this.ground.geometry.dispose();
+    this.groundMat.dispose();
+    this.checker.dispose();
+    this.debugPlane.geometry.dispose();
+    this.debugMat.dispose();
+    this.light.dispose();
     this.baker.dispose();
     this.pmrem.dispose();
     this.renderer.dispose();

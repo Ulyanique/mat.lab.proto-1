@@ -1,4 +1,4 @@
-import type { InputDef, NodeDef, OutputDef, ParamDef } from "./types";
+import type { InputDef, NodeDef, OutputDef, ParamDef, ParamValue } from "./types";
 
 // ---------- helpers ----------
 const F = (name: string, label: string, def: number, min: number, max: number, step = 0.01, vary = 0.06): ParamDef => ({
@@ -227,7 +227,7 @@ const DEFS: NodeDef[] = [
   {
     type: "uvOffset", label: "Сдвиг UV по значению", category: "UV",
     inputs: [uvIn, fIn("value", "Значение", 0)], outputs: [uvOut],
-    params: [F("ax", "Сила X", 0, -4, 4, 0.001, 0.1), F("ay", "Сила Y", 0.5, -4, 4, 0.001, 0.1), F("bias", "Смещение", 0, 0, 1)],
+    params: [F("ax", "Сила X", 0, -64, 64, 0.001, 0.1), F("ay", "Сила Y", 0.5, -64, 64, 0.001, 0.1), F("bias", "Смещение", 0, 0, 1)],
     emit: (c) => `${c.o.uv} = vec3(${c.i.uv}.xy + (${c.f("value")} - ${c.p.bias}) * vec2(${c.p.ax}, ${c.p.ay}), 0.0);`,
   },
   {
@@ -331,9 +331,9 @@ export const NODE_LIST: NodeDef[] = DEFS;
 export const NODE_DEFS: Record<string, NodeDef> = Object.fromEntries(DEFS.map((d) => [d.type, d]));
 export const NODE_CATEGORIES = ["Вход", "Генераторы", "UV", "Цвет"];
 
-export function defaultParams(type: string): Record<string, import("./types").ParamValue> {
+export function defaultParams(type: string): Record<string, ParamValue> {
   const d = NODE_DEFS[type];
-  const out: Record<string, import("./types").ParamValue> = {};
+  const out: Record<string, ParamValue> = {};
   for (const p of d.params) out[p.name] = Array.isArray(p.def) ? p.def.map((s) => ({ ...s })) : p.def;
   return out;
 }

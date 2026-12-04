@@ -100,6 +100,18 @@ export function compile(doc: MaterialDoc, opts: CompileOptions = {}): CompileRes
   }
   const inOrder = new Set(order.map((n) => n.id));
 
+  // защита от циклов: в корректном топологическом порядке источник всегда раньше потребителя
+  const pos = new Map(order.map((n, i) => [n.id, i]));
+  for (const n of order) {
+    const d = NODE_DEFS[n.type];
+    for (const inp of d.inputs) {
+      const l = resolveLink(n.inputs[inp.name]);
+      if (l && pos.has(l.node) && pos.get(l.node)! >= pos.get(n.id)!) {
+        return { fragment: "", specs: [], error: `Цикл в графе: ${n.id} ← ${l.node}` };
+      }
+    }
+  }
+
   const exprOf = (n: NodeInstance, name: string): { expr: string; kind: SocketKind } => {
     const d = NODE_DEFS[n.type];
     const inp = d.inputs.find((i) => i.name === name)!;
@@ -152,8 +164,8 @@ export function compile(doc: MaterialDoc, opts: CompileOptions = {}): CompileRes
   }
 
   const header = `precision highp float;\nprecision highp int;\nin vec2 vUv;\n`;
-  let outputs = "";
-  let tail = "";
+  let outputs: string;
+  let tail: string;
   if (opts.preview) {
     const pn = map.get(opts.preview.node);
     const pd = pn && NODE_DEFS[pn.type];
