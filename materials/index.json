@@ -265,6 +265,11 @@
     "category": "Огонь и уголь"
   },
   {
+    "id": "fire_surface_sparks",
+    "name": "Искры на поверхности",
+    "category": "Огонь и уголь"
+  },
+  {
     "id": "organic_leather",
     "name": "Кожа",
     "category": "Органика"

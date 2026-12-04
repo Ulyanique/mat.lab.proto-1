@@ -77,10 +77,25 @@ describe("нода time и uniform uTime", () => {
     expect(smoke.vary?.["time.speed"]).toEqual([0.15, 0.55]);
   });
 
+  it("искры — анимированные светящиеся ячейки на поверхности", () => {
+    const sparks = getPreset("fire_surface_sparks")!;
+    expect(sparks.category).toBe("Огонь и уголь");
+    const cr = compile(sparks);
+    expect(cr.error).toBeUndefined();
+    expect(cr.animated).toBe(true);
+    expect(cr.fragment).toContain("uniform float uTime;");
+    expect(sparks.nodes.find((n) => n.id === "flow")?.inputs.value).toEqual({ node: "time", out: "t" });
+    expect(sparks.nodes.find((n) => n.id === "sparks")?.inputs.uv).toEqual({ node: "flow" });
+    expect(sparks.nodes.find((n) => n.id === "phase")?.inputs).toEqual({ a: { node: "sparks", out: "cell" }, b: { node: "time", out: "t" } });
+    expect(sparks.nodes.find((n) => n.type === "output")?.inputs.emission).toEqual({ node: "glow" });
+    expect(sparks.phys.emissiveIntensity).toBeGreaterThan(0);
+    expect(sparks.vary?.["time.speed"]).toEqual([0.45, 1.2]);
+  });
+
   it("анимированы только пожарные пресеты, остальные статичны", () => {
     const animated = getPresets().filter((p) => isAnimated(p)).map((p) => p.id);
     expect(animated).toEqual([
-      "fire_lava", "fire_gas_blue", "fire_gas_green", "fire_gas_purple", "fire_flame_red", "fire_smoke",
+      "fire_lava", "fire_gas_blue", "fire_gas_green", "fire_gas_purple", "fire_flame_red", "fire_smoke", "fire_surface_sparks",
     ]);
     expect(getPresets().length - animated.length).toBe(62);
   });

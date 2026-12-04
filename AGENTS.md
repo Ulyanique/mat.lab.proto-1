@@ -24,6 +24,7 @@ React 19 · TypeScript 5.9 (strict) · Vite 7 · Tailwind 4 · three.js 0.187 ·
 | `npm run test:visual` | smoke в портативном Chromium: поднимает vite, проверяет UI/WebGL/консоль, пишет скриншот |
 | `npm run test:anim` | анимация: «Лава» даёт разные кадры на паузе, «Дуб» — одинаковые (бюджет play <1 с: SwiftShader wedge) |
 | `npm run test:anim -- --smoke` | то же для «Дым и сажа»; запускать отдельно, чтобы не исчерпать бюджет SwiftShader |
+| `npm run test:anim -- --sparks` | то же для «Искры на поверхности»; кадр на паузе сохраняется в артефактах |
 | `npm run export:materials` | генерирует `materials/*.json` из TS-пресетов |
 
 **Перед каждым PR обязательно:** `npm run typecheck && npm run lint && npm test && npm run build`.

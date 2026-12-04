@@ -232,6 +232,28 @@ const smoke = (): MaterialDoc => {
   return g.out({ color, roughness: rough, height: density });
 };
 
+// Искры — движущиеся светящиеся точки на поверхности, а не частицы в сцене.
+const sparks = (): MaterialDoc => {
+  const g = new Mat("fire_surface_sparks", "Искры на поверхности", "Огонь и уголь");
+  const t = g.n("time", { speed: 0.8 }, {}, "time");
+  const flow = g.n("uvOffset", { ax: 0.015, ay: -0.08 }, { value: t.o("t") }, "flow");
+  // Периодический Voronoi даёт отдельные центры и стабильную случайную фазу каждой ячейке.
+  const cells = g.n("voronoi", { scaleX: 16, scaleY: 16, jitter: 1, seed: 67 }, { uv: flow }, "sparks");
+  const dot = g.levels(cells.o("f1"), 0.18, 0.02, 1, "dot");
+  const selection = g.levels(cells.o("cell"), 0.28, 0.36, 1, "selection");
+  const phase = g.math(0, cells.o("cell"), t.o("t"), false, "phase");
+  const twinkle = g.math(14, phase, 1, false, "twinkle");
+  const flicker = g.levels(twinkle, 0, 1, 1, "flicker", { outMin: 0.35, outMax: 1 });
+  const heat = g.math(2, g.math(2, dot, selection, false, "visible"), flicker, false, "heat");
+  const glow = g.ramp(heat, [[0, "#000000"], [0.15, "#491000"], [0.4, "#ca3600"], [0.7, "#ff9c25"], [1, "#fff2bc"]], 1, "glow");
+  const soot = g.n("noise", { scaleX: 7, scaleY: 7, octaves: 4, seed: 68 }, {}, "soot");
+  const background = g.ramp(soot, [[0, "#070707"], [1, "#27221e"]], 1, "background");
+  const color = g.mix(background, glow, heat, 0, "color");
+  g.phys({ relief: 0.02, autoAO: 0.3, emissiveIntensity: 6 });
+  g.vary({ "time.speed": [0.45, 1.2], "phys.emissiveIntensity": [3, 9] });
+  return g.out({ color, roughness: 0.88, height: soot, emission: glow });
+};
+
 export const organicPresets: (() => MaterialDoc)[] = [
-  lava, coal, embers, flameBlue, flameGreen, flamePurple, flameRed, smoke, leather, cork, bark, moss, soil, snow,
+  lava, coal, embers, flameBlue, flameGreen, flamePurple, flameRed, smoke, sparks, leather, cork, bark, moss, soil, snow,
 ];

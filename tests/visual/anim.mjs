@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Проверка анимации материалов (нода time → uniform uTime → перебейк на кадр):
- *  1) «Лава» или «Дым и сажа»: кадры на паузе в два разных момента обязаны отличаться — материал живой;
+ *  1) «Лава», «Дым и сажа» или «Искры на поверхности»: кадры на паузе обязаны отличаться;
  *  2) «Дуб»: два кадра обязаны совпадать — статичные материалы не плывут;
  *  3) UI показывает строку «Анимация», статус bake обновился, ошибок нет.
  *
@@ -9,11 +9,12 @@
  * поэтому тест грузит приложение с разрешением бейка 256² (localStorage procmat.view.v1),
  * а скриншоты снимает только на паузе.
  *
- * Запуск: npm run test:anim; для дыма: npm run test:anim -- --smoke
+ * Запуск: npm run test:anim; для дыма: npm run test:anim -- --smoke;
+ * для искр: npm run test:anim -- --sparks
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +24,10 @@ import puppeteer from "puppeteer-core";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const artifacts = path.join(root, "tests", "visual", "artifacts");
 const smoke = process.argv.includes("--smoke");
-const target = smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 } : { query: "лав", name: "Лава", nodes: 23 };
+const sparks = process.argv.includes("--sparks");
+const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
+  : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
+    : { query: "лав", name: "Лава", nodes: 23 };
 const PORT = 5198;
 const URL_ = `http://127.0.0.1:${PORT}/`;
 
@@ -186,8 +190,34 @@ try {
   if (!body.includes("Анимация")) fail("в панели ВИД нет строки «Анимация» у анимированного материала");
 
   await sleep(300);
-  const shotA = dataUrlBuf(await shot(page));
+  const shotAUrl = await shot(page);
+  const shotA = dataUrlBuf(shotAUrl);
   assertNotEmpty(shotA, "кадр A");
+  if (sparks) {
+    await writeFile(path.join(artifacts, "sparks.png"), shotA);
+    // Проверяем, что в центральной области кадра есть тёплые светящиеся точки,
+    // а не только движение тёмного фона. Снимок сделан на паузе.
+    const warmPixels = await race(page.evaluate(async (url) => {
+      const img = document.createElement("img");
+      img.src = url;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("2D canvas недоступен");
+      ctx.drawImage(img, 0, 0);
+      const x = Math.floor(canvas.width * 0.3), y = Math.floor(canvas.height * 0.15);
+      const pixels = ctx.getImageData(x, y, Math.floor(canvas.width * 0.4), Math.floor(canvas.height * 0.7)).data;
+      let count = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] > 130 && pixels[i] > pixels[i + 1] + 40 && pixels[i + 1] > pixels[i + 2] + 10) count++;
+      }
+      return count;
+    }, shotAUrl), 15_000, "проверка видимых искр");
+    log(`тёплых пикселей: ${warmPixels}`);
+    if (warmPixels < 20) fail("на поверхности не найдены видимые светящиеся искры");
+  }
   log(`кадр A: ${shotA.length} байт`);
   await race(clickSeg(page, "▶"), 10_000, "клик «▶»");
   await sleep(300);
