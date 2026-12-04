@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NODE_DEFS, cloneDoc, getPresets, makeRng, normalizeDoc, varyDoc, type MaterialDoc } from "@/lib/matgen";
 import { DEFAULT_VIEW, type BakeInfo, type Viewport, type ViewSettings } from "@/viewport/Viewport";
 import { normalizeSparkSettings } from "@/viewport/sparkParticles";
+import { normalizeBloomStrength } from "@/viewport/sceneBloom";
 import { createHistory } from "@/app/history";
 import { loadJSON, saveJSON } from "@/app/persist";
 import { download, slug } from "@/app/filename";
@@ -41,7 +42,7 @@ export default function App() {
   const [preview, setPreview] = useState<{ id: string; out: string; kind: "float" | "color" | "uv" } | null>(null);
   const [settings, setSettings] = useState<ViewSettings>(() => {
     const saved = { ...DEFAULT_VIEW, ...loadJSON<Partial<ViewSettings>>(LS_VIEW, {}) };
-    return { ...saved, ...normalizeSparkSettings(saved), view: "final" };
+    return { ...saved, ...normalizeSparkSettings(saved), sceneBloom: saved.sceneBloom === true, bloomStrength: normalizeBloomStrength(saved.bloomStrength), view: "final" };
   });
   const [user, setUser] = useState<MaterialDoc[]>(() => {
     const u = loadJSON<MaterialDoc[]>(LS_USER, []);

@@ -4,6 +4,7 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { MaterialBaker, applyMaterial, isAnimated, type MaterialDoc } from "@/lib/matgen";
 import { normalizeSparkSettings, SparkParticles, SPARK_COUNT } from "./sparkParticles";
+import { DEFAULT_BLOOM_STRENGTH, normalizeBloomStrength, SceneBloom } from "./sceneBloom";
 
 export type Shape = "sphere" | "cube" | "cylinder" | "torus" | "knot" | "plane";
 export type EnvName = "studio" | "softbox" | "daylight" | "sunset" | "overcast";
@@ -23,6 +24,9 @@ export interface ViewSettings {
   sparkCount: number;
   sparkSize: number;
   sparkSpeed: number;
+  /** Постобработка итогового вида; не влияет на карты и JSON. */
+  sceneBloom: boolean;
+  bloomStrength: number;
   stage: Stage;
   backdrop: Backdrop;
   exposure: number;
@@ -33,7 +37,7 @@ const REDUCED_MOTION = typeof matchMedia !== "undefined" && matchMedia("(prefers
 export const DEFAULT_VIEW: ViewSettings = {
   shape: "sphere", env: "studio", resolution: 1024, autoRotate: false, stage: "checker", backdrop: "dark",
   exposure: 0.85, envIntensity: 1, view: "final", playing: !REDUCED_MOTION, sceneSparks: false,
-  sparkCount: SPARK_COUNT, sparkSize: 1, sparkSpeed: 1,
+  sparkCount: SPARK_COUNT, sparkSize: 1, sparkSpeed: 1, sceneBloom: false, bloomStrength: DEFAULT_BLOOM_STRENGTH,
 };
 
 const DEBUG_VERT = /* glsl */ `
@@ -154,6 +158,7 @@ export class Viewport {
   private container: HTMLElement;
   private mesh: THREE.Mesh;
   private sparkParticles: SparkParticles;
+  private sceneBloom: SceneBloom | null = null;
   private material = new THREE.MeshPhysicalMaterial();
   private ground: THREE.Mesh;
   private groundMat: THREE.MeshStandardMaterial;
@@ -257,6 +262,7 @@ export class Viewport {
     const w = this.container.clientWidth, h = this.container.clientHeight;
     if (!w || !h) return;
     this.renderer.setSize(w, h, false);
+    this.sceneBloom?.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.needsRender = true;
@@ -329,7 +335,11 @@ export class Viewport {
   set(partial: Partial<ViewSettings>) {
     const prevRes = this.settings.resolution;
     const next = { ...this.settings, ...partial };
-    this.settings = { ...next, ...normalizeSparkSettings(next) };
+    this.settings = { ...next, ...normalizeSparkSettings(next), sceneBloom: next.sceneBloom === true, bloomStrength: normalizeBloomStrength(next.bloomStrength) };
+    if (!this.settings.sceneBloom && this.sceneBloom) {
+      this.sceneBloom.dispose();
+      this.sceneBloom = null;
+    }
     if (partial.resolution && partial.resolution !== prevRes) this.dirty = true;
     this.applySettings();
   }
@@ -419,13 +429,25 @@ export class Viewport {
     if (this.settings.view !== "final") this.debugPlane.quaternion.copy(this.camera.quaternion);
     if (this.needsRender || moving || this.settings.autoRotate) {
       this.needsRender = false;
-      this.renderer.render(this.scene, this.camera);
+      this.renderScene();
     }
   };
 
-  /** Рендер текущего вида в PNG */
+  private renderScene() {
+    // Карты/превью нод никогда не проходят через ореол. Дорогие GPU-буферы
+    // создаются только при первом включении итогового вида.
+    if (this.settings.sceneBloom && this.settings.bloomStrength > 0 && this.settings.view === "final") {
+      this.sceneBloom ??= new SceneBloom(this.renderer, this.scene, this.camera);
+      this.sceneBloom.setStrength(this.settings.bloomStrength);
+      this.sceneBloom.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  /** Рендер текущего вида в PNG — тот же путь, что и на экране. */
   screenshot(): Promise<Blob> {
-    this.renderer.render(this.scene, this.camera);
+    this.renderScene();
     return new Promise((res) => this.renderer.domElement.toBlob((b) => res(b!), "image/png"));
   }
 
@@ -446,6 +468,8 @@ export class Viewport {
     this.mesh.geometry.dispose();
     this.material.dispose();
     this.sparkParticles.dispose();
+    this.sceneBloom?.dispose();
+    this.sceneBloom = null;
     this.ground.geometry.dispose();
     this.groundMat.dispose();
     this.checker.dispose();

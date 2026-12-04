@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { PHYS_DEFS, isAnimated, type MaterialDoc } from "@/lib/matgen";
 import type { Backdrop, EnvName, Stage, ViewSettings } from "@/viewport/Viewport";
 import { MAX_SPARK_COUNT, SPARK_SIZE_RANGE, SPARK_SPEED_RANGE } from "@/viewport/sparkParticles";
+import { BLOOM_STRENGTH_RANGE } from "@/viewport/sceneBloom";
 import { ColorField, NumberField } from "./controls";
 
 // ---------- Библиотека ----------
@@ -155,9 +156,18 @@ export function Inspector({
             <Row label="Скорость">
               <NumberField label="Скорость искр" value={settings.sparkSpeed} min={SPARK_SPEED_RANGE[0]} max={SPARK_SPEED_RANGE[1]} step={0.1} onChange={(v) => onSettings({ sparkSpeed: v })} />
             </Row>
-            <p className="text-[10px] text-[#8a8a92]">Эффект вида: виден в рендере PNG, но не входит в карты и JSON материала.</p>
           </>
         )}
+        <Row label="Ореол">
+          <Seg<string> label="Ореол" value={settings.sceneBloom ? "on" : "off"} options={[["off", "Выкл"], ["on", "Вкл"]]} onChange={(v) => onSettings({ sceneBloom: v === "on" })} />
+        </Row>
+        {settings.sceneBloom && (
+          <Row label="Сила ореола">
+            <NumberField label="Сила ореола" value={settings.bloomStrength} min={BLOOM_STRENGTH_RANGE[0]} max={BLOOM_STRENGTH_RANGE[1]} step={0.05} onChange={(v) => onSettings({ bloomStrength: v })} />
+          </Row>
+        )}
+        {(settings.sceneSparks || settings.sceneBloom) && <p className="text-[10px] text-[#8a8a92]">Эффекты вида видны в рендере PNG, но не входят в карты и JSON материала.</p>}
+        {settings.sceneBloom && <p className="text-[10px] text-[#8a8a92]">Ореол увеличивает нагрузку на GPU.</p>}
         {(isAnimated(doc) || settings.sceneSparks) && (
           <Row label="Анимация">
             <Seg<string> label="Анимация" value={settings.playing ? "on" : "off"} options={[["off", "Пауза"], ["on", "▶"]]} onChange={(v) => onSettings({ playing: v === "on" })} />
