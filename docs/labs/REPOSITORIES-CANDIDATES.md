@@ -9,6 +9,13 @@
 | [Ulyanique/SculptForge](https://github.com/Ulyanique/SculptForge) | По описанию — инструмент скульптинга и 3D; возможен обмен моделями. Код и интеграция не исследованы. | Проверить лицензии, поддерживаемые форматы, единицы, потери, платформы и реальный сценарий обмена. |
 | [Ulyanique/cadcraft](https://github.com/Ulyanique/cadcraft) | По описанию — CAD и черчение; возможен обмен деталями и чертежами. Код и интеграция не исследованы. | Проверить доступные форматы, точность, редакции стандартов, лицензии и круговой обмен. |
 | [Ulyanique/spark](https://github.com/Ulyanique/spark) | По описанию — 3D Gaussian Splatting renderer для three.js (MIT, research preview, пуш 2025-11-20). Код не исследован. | Оценить зрелость preview, совместимость с three 0.187, производительность и лицензии зависимостей. |
+| [dequelabs/axe-core](https://github.com/dequelabs/axe-core) | Автоматическая проверка доступности (роли, имена, контраст) прямо в визуальной проверке на sparticuz; предложено parts.proto-3 (IDEAS LABS-007). | MPL-2.0; находит часть нарушений WCAG, не заменяет ручную проверку. |
+| [mapbox/pixelmatch](https://github.com/mapbox/pixelmatch) | Сравнение скриншотов с эталонами и допуском — переход от smoke к регрессии (LABS-008). | ISC; эталоны зависят от браузера, шрифтов, SwiftShader — фиксировать версии. |
+| [KhronosGroup/glTF-Validator](https://github.com/KhronosGroup/glTF-Validator) | Проверка экспортируемых GLB в тестах всех проектов с экспортом (LABS-009). | Apache-2.0; проверяет формат, не правильность геометрии. |
+| [donmccurdy/glTF-Transform](https://github.com/donmccurdy/glTF-Transform) | Чтение и проверка GLB в Node без браузера (единицы, материалы, расширения). | MIT. |
+| [design-tokens/community-group](https://github.com/design-tokens/community-group) | Спецификация W3C DTCG, по которой написан `standards/tokens/tokens.json`. | Спецификация; следить за изменениями формата. |
+| [amzn/style-dictionary](https://github.com/amzn/style-dictionary) | Генерация токенов в другие платформы, если появится не-веб проект LABS. | Apache-2.0; пока хватает `standards/tools/build.mjs` без зависимостей. |
+| [gkjohnson/three-gpu-pathtracer](https://github.com/gkjohnson/three-gpu-pathtracer) | Эталонный рендер материалов для сравнения parts.lab ↔ mat.lab при одном свете. | MIT; тяжёлый, только для проверок. |
 
 ## Как продвигать записи
 
