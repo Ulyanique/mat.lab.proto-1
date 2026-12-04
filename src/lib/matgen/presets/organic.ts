@@ -216,6 +216,22 @@ const flameRed = (): MaterialDoc => {
   return g.out({ color: glow, roughness: rough, height, emission: glow });
 };
 
+// Дым — матовый узор на поверхности, не объём и не прозрачная дымовая оболочка.
+const smoke = (): MaterialDoc => {
+  const g = new Mat("fire_smoke", "Дым и сажа", "Огонь и уголь");
+  const t = g.n("time", { speed: 0.35 }, {}, "time");
+  const wp = g.n("warp", { scaleX: 3, scaleY: 3, octaves: 4, strength: 0.07, seed: 52 }, {}, "warp");
+  const flow = g.n("uvOffset", { ax: 0.015, ay: -0.08 }, { uv: wp, value: t.o("t") }, "flow");
+  const wisps = g.n("noise", { scaleX: 4, scaleY: 6, octaves: 5, seed: 53 }, { uv: flow }, "wisps");
+  const detail = g.n("noise", { scaleX: 12, scaleY: 15, octaves: 4, seed: 54 }, { uv: flow }, "detail");
+  const density = g.mix(wisps, detail, 0.25, 0, "density");
+  const color = g.ramp(density, [[0, "#17191c"], [0.35, "#34383d"], [0.65, "#6c7073"], [1, "#b7b8b5"]], 1, "smoke");
+  const rough = g.levels(density, 0, 1, 1, "rough", { outMin: 0.88, outMax: 1 });
+  g.phys({ relief: 0.025, autoAO: 0.3 });
+  g.vary({ "time.speed": [0.15, 0.55], "warp.strength": [0.035, 0.12] });
+  return g.out({ color, roughness: rough, height: density });
+};
+
 export const organicPresets: (() => MaterialDoc)[] = [
-  lava, coal, embers, flameBlue, flameGreen, flamePurple, flameRed, leather, cork, bark, moss, soil, snow,
+  lava, coal, embers, flameBlue, flameGreen, flamePurple, flameRed, smoke, leather, cork, bark, moss, soil, snow,
 ];

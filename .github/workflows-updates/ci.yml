@@ -49,6 +49,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:visual
+      - run: npm run test:anim
+      - run: npm run test:anim -- --smoke
       - name: Upload screenshot
         if: always()
         uses: actions/upload-artifact@v4

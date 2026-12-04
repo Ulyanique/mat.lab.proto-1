@@ -62,10 +62,25 @@ describe("нода time и uniform uTime", () => {
     expect(cr.fragment.length).toBeGreaterThan(100);
   });
 
+  it("дым — анимированный матовый поверхностный материал без эмиссии", () => {
+    const smoke = getPreset("fire_smoke")!;
+    expect(smoke.category).toBe("Огонь и уголь");
+    expect(isAnimated(smoke)).toBe(true);
+    const cr = compile(smoke);
+    expect(cr.error).toBeUndefined();
+    expect(cr.fragment).toContain("uniform float uTime;");
+    expect(smoke.nodes.find((n) => n.id === "flow")?.inputs.value).toEqual({ node: "time", out: "t" });
+    const output = smoke.nodes.find((n) => n.type === "output")!;
+    expect(output.inputs.color).toEqual({ node: "smoke" });
+    expect(output.inputs.emission).toBeUndefined();
+    expect(smoke.phys.transmission).toBe(0);
+    expect(smoke.vary?.["time.speed"]).toEqual([0.15, 0.55]);
+  });
+
   it("анимированы только пожарные пресеты, остальные статичны", () => {
     const animated = getPresets().filter((p) => isAnimated(p)).map((p) => p.id);
     expect(animated).toEqual([
-      "fire_lava", "fire_gas_blue", "fire_gas_green", "fire_gas_purple", "fire_flame_red",
+      "fire_lava", "fire_gas_blue", "fire_gas_green", "fire_gas_purple", "fire_flame_red", "fire_smoke",
     ]);
     expect(getPresets().length - animated.length).toBe(62);
   });

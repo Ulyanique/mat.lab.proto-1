@@ -17,9 +17,9 @@ function loadMaterialFiles(): { file: string; doc: MaterialDoc }[] {
 }
 
 describe("пресеты", () => {
-  it("67 материалов, id уникальны", () => {
+  it("68 материалов, id уникальны", () => {
     const all = getPresets();
-    expect(all.length).toBe(67);
+    expect(all.length).toBe(68);
     expect(new Set(all.map((p) => p.id)).size).toBe(all.length);
   });
 
@@ -48,8 +48,8 @@ describe("пресеты", () => {
 describe("materials/*.json ↔ TS-пресеты (рассинхрон = ошибка)", () => {
   const files = loadMaterialFiles();
 
-  it("67 файлов JSON", () => {
-    expect(files.length).toBe(67);
+  it("68 файлов JSON", () => {
+    expect(files.length).toBe(68);
   });
 
   it("index.json перечисляет ровно те id, что лежат в файлах", () => {

@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
  * Проверка анимации материалов (нода time → uniform uTime → перебейк на кадр):
- *  1) «Лава»: кадры на паузе в два разных момента обязаны отличаться — материал живой;
+ *  1) «Лава» или «Дым и сажа»: кадры на паузе в два разных момента обязаны отличаться — материал живой;
  *  2) «Дуб»: два кадра обязаны совпадать — статичные материалы не плывут;
- *  3) UI показывает строку «Анимация», статус bake обновился (23 ноды), ошибок нет.
+ *  3) UI показывает строку «Анимация», статус bake обновился, ошибок нет.
  *
  * Под SwiftShader перебейк на 1024² убивает поставку кадров headless-браузером,
  * поэтому тест грузит приложение с разрешением бейка 256² (localStorage procmat.view.v1),
  * а скриншоты снимает только на паузе.
  *
- * Запуск: npm run test:anim
+ * Запуск: npm run test:anim; для дыма: npm run test:anim -- --smoke
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -22,6 +22,8 @@ import puppeteer from "puppeteer-core";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const artifacts = path.join(root, "tests", "visual", "artifacts");
+const smoke = process.argv.includes("--smoke");
+const target = smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 } : { query: "лав", name: "Лава", nodes: 23 };
 const PORT = 5198;
 const URL_ = `http://127.0.0.1:${PORT}/`;
 
@@ -171,16 +173,16 @@ try {
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
 
-  // 1) Лава: пауза СРАЗУ после выбора (окно здоровья SwiftShader ограничено),
+  // 1) Анимированный материал: пауза СРАЗУ после выбора (окно здоровья SwiftShader ограничено),
   //    затем проверки, кадр A; короткий прокрут; кадр B; A ≠ B
-  await pick(page, "лав", "Лава", 500);
+  await pick(page, target.query, target.name, 500);
   await race(clickSeg(page, "Пауза"), 10_000, "клик «Пауза»");
-  log("Лава выбрана, на паузе");
-  const st1 = await race(status(), 10_000, "статус после Лавы");
+  log(`${target.name} выбран, на паузе`);
+  const st1 = await race(status(), 10_000, "статус после выбора");
   log(`статус после: ${st1}`);
-  if (!st1.includes("23 нод")) fail(`bake не пересобрался с новым графом (ожидалось 23 ноды): ${st1}`);
+  if (!st1.includes(`${target.nodes} нод`)) fail(`bake не пересобрался с новым графом (ожидалось ${target.nodes} нод): ${st1}`);
   const body = await race(page.evaluate(() => document.body.innerText), 10_000, "чтение body");
-  if (body.includes("Ошибка шейдера")) fail("«Ошибка шейдера» после выбора Лавы");
+  if (body.includes("Ошибка шейдера")) fail(`«Ошибка шейдера» после выбора ${target.name}`);
   if (!body.includes("Анимация")) fail("в панели ВИД нет строки «Анимация» у анимированного материала");
 
   await sleep(300);
@@ -195,7 +197,7 @@ try {
   assertNotEmpty(shotB, "кадр B");
   const differs = Buffer.compare(shotA, shotB) !== 0;
   log(`кадр B: ${shotB.length} байт, diff=${differs}`);
-  if (!differs) fail("кадры Лавы на паузе в два момента совпали — анимация не идёт");
+  if (!differs) fail(`кадры «${target.name}» на паузе в два момента совпали — анимация не идёт`);
 
   // 2) Дуб: статичный материал обязан давать одинаковые кадры (контроль)
   await pick(page, "дуб", "Дуб");
@@ -210,7 +212,7 @@ try {
   clearTimeout(watchdog);
   await browser.close();
   vite.kill("SIGTERM");
-  console.log("✓ anim: Лава живёт, Дуб статичен, UI и консоль в порядке");
+  console.log(`✓ anim: ${target.name} движется, Дуб статичен, UI и консоль в порядке`);
   process.exit(0);
 } catch (e) {
   fail(e instanceof Error ? e.message : String(e));

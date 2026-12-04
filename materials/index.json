@@ -260,6 +260,11 @@
     "category": "Огонь и уголь"
   },
   {
+    "id": "fire_smoke",
+    "name": "Дым и сажа",
+    "category": "Огонь и уголь"
+  },
+  {
     "id": "organic_leather",
     "name": "Кожа",
     "category": "Органика"
