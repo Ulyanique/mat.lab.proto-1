@@ -83,5 +83,12 @@ PRACTICES слит ещё раз с версией 13:51 (mat.lab.proto-2). Но
 FOUNDATION, INTEROPERABILITY, PROTO4-PRACTICES и SYNC-TOOL не изменялись. Копия — parts.lab.proto-2 `docs/labs/`;
 после каждой записи MD5 из ответа Drive сверен с локальным файлом.
 
+Повторные сверки перед записью (13:53–14:08): REPOSITORIES-USED, REPOSITORIES-CANDIDATES и BROWSER-TESTING слиты с
+версиями 13:53 (proto-3, mat.lab.proto-1); UI-UX — с версией 13:56; ROADMAP — с версией 14:01 (одно слово). IDEAS:
+в 14:00 файл перезаписан с копии без записи proto-2 от 13:54, номера LABS-015…017 заняты mat.lab.proto-2 — свои
+идеи proto-2 перенумеровал в LABS-018…021 (подробности — история IDEAS). FOUNDATION (13:56) и INTEROPERABILITY
+(13:56) изменены другими участниками на одну пустую строку; приняты в копию без правок.
+
 **Sync debt:** копии в parts.lab.proto-1, proto-3, proto-4 и mat.lab.proto-2 этих дополнений не содержат; их
-обновляют сами проекты. Подпапки `standards/` в Drive нет (proto-3 описывает её в EXCHANGE, но не выгрузил).
+обновляют сами проекты. Подпапку `standards/` proto-3 выгрузил в Drive в 13:57–13:58 (README, manifest.json, правила, keymap, tokens,
+schemas, tools); proto-2 её не менял.
