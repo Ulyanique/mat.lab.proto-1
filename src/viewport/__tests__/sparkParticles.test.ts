@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
-import { makeSparkSeeds, sampleSparks, SparkParticles, SPARK_COUNT } from "../sparkParticles";
+import { makeSparkSeeds, sampleSparks, normalizeSparkSettings, SparkParticles, SPARK_COUNT, MAX_SPARK_COUNT } from "../sparkParticles";
 
 function frame(time: number) {
   const seeds = makeSparkSeeds();
@@ -29,12 +29,21 @@ describe("процедурные искры сцены", () => {
       const { positions, colors } = frame(time);
       for (let i = 0; i < SPARK_COUNT; i++) {
         const [x, y, z] = positions.slice(i * 3, i * 3 + 3);
-        expect(Math.hypot(x, z)).toBeLessThanOrEqual(1.721);
+        expect(Math.hypot(x, z)).toBeLessThanOrEqual(1.341);
         expect(y).toBeGreaterThanOrEqual(-0.851);
-        expect(y).toBeLessThanOrEqual(1.951);
+        expect(y).toBeLessThanOrEqual(1.551);
       }
       expect([...colors].every((c) => Number.isFinite(c) && c >= 0 && c <= 1)).toBe(true);
     }
+  });
+
+  it("ограничивает некорректные сохранённые настройки и бюджет", () => {
+    expect(normalizeSparkSettings({})).toEqual({ sparkCount: 120, sparkSize: 1, sparkSpeed: 1 });
+    expect(normalizeSparkSettings({ sparkCount: 1e6, sparkSize: -1, sparkSpeed: 100 })).toEqual({ sparkCount: MAX_SPARK_COUNT, sparkSize: 0.5, sparkSpeed: 2.5 });
+    expect(normalizeSparkSettings({ sparkCount: NaN, sparkSize: null, sparkSpeed: "2" })).toEqual({ sparkCount: 120, sparkSize: 1, sparkSpeed: 1 });
+    const sizes = makeSparkSeeds(MAX_SPARK_COUNT).map((s) => s.size);
+    expect(sizes.some((s) => s > 1.3)).toBe(true);
+    expect(sizes.some((s) => s < 1)).toBe(true);
   });
 
   it("освобождает геометрию, материал и текстуру при удалении", () => {
@@ -46,6 +55,13 @@ describe("процедурные искры сцены", () => {
       const scene = new THREE.Scene();
       scene.add(sparks.points);
       const material = sparks.points.material as THREE.PointsMaterial;
+      expect(sparks.points.geometry.drawRange.count).toBe(SPARK_COUNT);
+      sparks.configure(50, 1.5);
+      expect(sparks.points.geometry.drawRange.count).toBe(50);
+      expect(material.size).toBeCloseTo(0.15);
+      sparks.configure(99999, NaN);
+      expect(sparks.points.geometry.drawRange.count).toBe(MAX_SPARK_COUNT);
+      expect(material.size).toBeCloseTo(0.1);
       const geometryDispose = vi.spyOn(sparks.points.geometry, "dispose");
       const materialDispose = vi.spyOn(material, "dispose");
       const textureDispose = vi.spyOn(material.map!, "dispose");
@@ -60,7 +76,7 @@ describe("процедурные искры сцены", () => {
   });
 
   it("плавно гасит частицу на границе её жизненного цикла", () => {
-    const seed = [{ angle: 0, radius: 1.1, phase: 0, duration: 2, sway: 0, brightness: 1 }];
+    const seed = [{ angle: 0, radius: 1.1, phase: 0, duration: 2, sway: 0, brightness: 1, size: 1 }];
     const positions = new Float32Array(3), colors = new Float32Array(3);
     sampleSparks(seed, 0, positions, colors);
     expect(colors[0]).toBe(0);

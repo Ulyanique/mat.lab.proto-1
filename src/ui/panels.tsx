@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { PHYS_DEFS, isAnimated, type MaterialDoc } from "@/lib/matgen";
 import type { Backdrop, EnvName, Stage, ViewSettings } from "@/viewport/Viewport";
+import { MAX_SPARK_COUNT, SPARK_SIZE_RANGE, SPARK_SPEED_RANGE } from "@/viewport/sparkParticles";
 import { ColorField, NumberField } from "./controls";
 
 // ---------- Библиотека ----------
@@ -143,7 +144,20 @@ export function Inspector({
         <Row label="Искры сцены">
           <Seg<string> label="Искры сцены" value={settings.sceneSparks ? "on" : "off"} options={[["off", "Выкл"], ["on", "Вкл"]]} onChange={(v) => onSettings({ sceneSparks: v === "on" })} />
         </Row>
-        {settings.sceneSparks && <p className="text-[10px] text-[#8a8a92]">Эффект вида: виден в рендере PNG, но не входит в карты и JSON материала.</p>}
+        {settings.sceneSparks && (
+          <>
+            <Row label="Количество">
+              <NumberField label="Количество искр" value={settings.sparkCount} min={0} max={MAX_SPARK_COUNT} step={10} int onChange={(v) => onSettings({ sparkCount: v })} />
+            </Row>
+            <Row label="Размер">
+              <NumberField label="Размер искр" value={settings.sparkSize} min={SPARK_SIZE_RANGE[0]} max={SPARK_SIZE_RANGE[1]} step={0.05} onChange={(v) => onSettings({ sparkSize: v })} />
+            </Row>
+            <Row label="Скорость">
+              <NumberField label="Скорость искр" value={settings.sparkSpeed} min={SPARK_SPEED_RANGE[0]} max={SPARK_SPEED_RANGE[1]} step={0.1} onChange={(v) => onSettings({ sparkSpeed: v })} />
+            </Row>
+            <p className="text-[10px] text-[#8a8a92]">Эффект вида: виден в рендере PNG, но не входит в карты и JSON материала.</p>
+          </>
+        )}
         {(isAnimated(doc) || settings.sceneSparks) && (
           <Row label="Анимация">
             <Seg<string> label="Анимация" value={settings.playing ? "on" : "off"} options={[["off", "Пауза"], ["on", "▶"]]} onChange={(v) => onSettings({ playing: v === "on" })} />

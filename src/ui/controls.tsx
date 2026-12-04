@@ -19,10 +19,11 @@ interface NumProps {
   /** показывать заливку по диапазону */
   bar?: boolean;
   className?: string;
+  label?: string;
 }
 
 /** Числовое поле: перетаскивание = изменение, клик = ввод. Shift — точнее. */
-export function NumberField({ value, onChange, min, max, step = 0.01, int = false, bar = true, className = "" }: NumProps) {
+export function NumberField({ value, onChange, min, max, step = 0.01, int = false, bar = true, className = "", label }: NumProps) {
   const [edit, setEdit] = useState(false);
   const [text, setText] = useState("");
   const drag = useRef<{ x: number; v: number; moved: boolean } | null>(null);
@@ -40,6 +41,7 @@ export function NumberField({ value, onChange, min, max, step = 0.01, int = fals
     return (
       <input
         autoFocus
+        aria-label={label}
         className={`h-[18px] w-full bg-[#0c0c0d] border border-[#55555c] rounded-[2px] px-1 text-center outline-none ${className}`}
         value={text}
         onChange={(e) => setText(e.target.value)}
@@ -60,6 +62,23 @@ export function NumberField({ value, onChange, min, max, step = 0.01, int = fals
   const frac = finite && bar ? clamp((value - min!) / (range || 1), 0, 1) : 0;
   return (
     <div
+      role={label ? "spinbutton" : undefined}
+      aria-label={label}
+      aria-valuenow={label ? value : undefined}
+      aria-valuemin={label ? min : undefined}
+      aria-valuemax={label ? max : undefined}
+      tabIndex={label ? 0 : undefined}
+      onKeyDown={(e) => {
+        if (!label) return;
+        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+          e.preventDefault();
+          apply(value + (e.key === "ArrowUp" ? step : -step));
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          setText(fmt(value, step, int));
+          setEdit(true);
+        }
+      }}
       className={`relative h-[18px] w-full overflow-hidden rounded-[2px] border border-[#2a2a2e] bg-[#0f0f11] text-center leading-[16px] cursor-ew-resize select-none hover:border-[#55555c] ${className}`}
       onPointerDown={(e) => {
         e.stopPropagation();

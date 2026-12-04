@@ -53,6 +53,7 @@ jobs:
       - run: npm run test:anim -- --smoke
       - run: npm run test:anim -- --sparks
       - run: npm run test:anim -- --particles
+      - run: npm run test:anim -- --embers
       - name: Upload screenshot
         if: always()
         uses: actions/upload-artifact@v4

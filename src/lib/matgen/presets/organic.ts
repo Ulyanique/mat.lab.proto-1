@@ -56,13 +56,26 @@ const embers = (): MaterialDoc => {
   const hotSpot = g.levels(vor.o("cell"), 0.8, 0.84, 1, "hotspots", { outMax: 0.4 });
   const heat0 = g.math(0, g.math(2, crack, g.levels(heatN, 0.25, 0.7, 1, "hn", { outMin: 0.3, outMax: 1 }), false, "h0"), hotSpot, true, "h1");
   const heat = g.math(2, heat0, g.levels(ash, 0, 1, 1, "noash", { outMin: 1, outMax: 0.1 }), false, "heat");
-  const emission = g.ramp(heat, [[0, "#000000"], [0.12, "#3a0500"], [0.4, "#c23200"], [0.7, "#ff7a10"], [0.9, "#ffcf55"], [1, "#fff2c0"]], 0, "glow");
+  // Локальное дыхание без смены цвета/рельефа угля. Разность синусов равна 0
+  // при t=0 для любой фазы шума — экспорт сохраняет прежний статичный кадр.
+  const time = g.n("time", { speed: 0.12 }, {}, "time");
+  // Общая единица сохраняет совпадение фаз при «Вариации»: числовые входы
+  // двух math-нод иначе варьировались бы независимо друг от друга.
+  const one = g.n("value", { value: 1 }, {}, "pulseOne");
+  const phase = g.math(0, heatN, time.o("t"), false, "pulsePhase");
+  const pulse = g.math(14, phase, one, false, "pulse");
+  const baseline = g.math(14, heatN, one, false, "pulseBase");
+  const delta = g.math(1, pulse, baseline, false, "pulseDelta");
+  const strength = g.math(2, delta, 0.22, false, "pulseStrength");
+  const factor = g.math(0, strength, one, false, "pulseFactor");
+  const heatAnimated = g.math(2, heat, factor, false, "heatAnimated");
+  const emission = g.ramp(heatAnimated, [[0, "#000000"], [0.12, "#3a0500"], [0.4, "#c23200"], [0.7, "#ff7a10"], [0.9, "#ffcf55"], [1, "#fff2c0"]], 0, "glow");
   const coalC = g.ramp(g.mix(fine, g.levels(vor.o("facet"), 0.25, 0.75, 1, "fl"), 0.4, 0, "t"), [[0, "#040404"], [0.6, "#0e0e0f"], [1, "#2a2a2d"]], 1, "coal");
   const color = g.mix(coalC, "#9b968f", g.math(2, ash, 0.6), 0, "ashcolor");
   const rough = g.levels(ash, 0, 1, 1, "rough", { outMin: 0.45, outMax: 0.98 });
   const height = g.mix(vor.o("facet"), fine, 0.2, 0, "height");
   g.phys({ relief: 0.22, autoAO: 1.6, emissiveIntensity: 4 });
-  g.vary({ "phys.emissiveIntensity": [2, 7] });
+  g.vary({ "phys.emissiveIntensity": [2, 7], "time.speed": [0.08, 0.2], "pulseOne.value": [1, 1] });
   return g.out({ color, roughness: rough, height, emission });
 };
 

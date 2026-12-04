@@ -3,7 +3,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { MaterialBaker, applyMaterial, isAnimated, type MaterialDoc } from "@/lib/matgen";
-import { SparkParticles } from "./sparkParticles";
+import { normalizeSparkSettings, SparkParticles, SPARK_COUNT } from "./sparkParticles";
 
 export type Shape = "sphere" | "cube" | "cylinder" | "torus" | "knot" | "plane";
 export type EnvName = "studio" | "softbox" | "daylight" | "sunset" | "overcast";
@@ -20,6 +20,9 @@ export interface ViewSettings {
   playing: boolean;
   /** Искры — эффект предпросмотра, не входят в JSON и карты материала. */
   sceneSparks: boolean;
+  sparkCount: number;
+  sparkSize: number;
+  sparkSpeed: number;
   stage: Stage;
   backdrop: Backdrop;
   exposure: number;
@@ -30,6 +33,7 @@ const REDUCED_MOTION = typeof matchMedia !== "undefined" && matchMedia("(prefers
 export const DEFAULT_VIEW: ViewSettings = {
   shape: "sphere", env: "studio", resolution: 1024, autoRotate: false, stage: "checker", backdrop: "dark",
   exposure: 0.85, envIntensity: 1, view: "final", playing: !REDUCED_MOTION, sceneSparks: false,
+  sparkCount: SPARK_COUNT, sparkSize: 1, sparkSpeed: 1,
 };
 
 const DEBUG_VERT = /* glsl */ `
@@ -170,6 +174,8 @@ export class Viewport {
   private animated = false;
   /** накопленные секунды анимации (замораживается на паузе) */
   private animTime = 0;
+  /** Отдельные часы искр: смена скорости не скачком переставляет частицы. */
+  private sparkTime = 0;
   private lastFrame = 0;
 
   constructor(container: HTMLElement) {
@@ -310,8 +316,9 @@ export class Viewport {
     this.groundMat.color.set(s.stage === "checker" ? 0xffffff : s.backdrop === "gray" ? 0x4a4a4e : 0x1e1e21);
     this.groundMat.needsUpdate = true;
     this.mesh.visible = !dbg;
+    this.sparkParticles.configure(s.sparkCount, s.sparkSize);
     this.sparkParticles.points.visible = !dbg && s.sceneSparks;
-    if (this.sparkParticles.points.visible) this.sparkParticles.update(this.animTime);
+    if (this.sparkParticles.points.visible) this.sparkParticles.update(this.sparkTime);
     this.debugPlane.visible = dbg;
     this.controls.autoRotate = s.autoRotate;
     this.controls.autoRotateSpeed = 1.2;
@@ -321,7 +328,8 @@ export class Viewport {
 
   set(partial: Partial<ViewSettings>) {
     const prevRes = this.settings.resolution;
-    this.settings = { ...this.settings, ...partial };
+    const next = { ...this.settings, ...partial };
+    this.settings = { ...next, ...normalizeSparkSettings(next) };
     if (partial.resolution && partial.resolution !== prevRes) this.dirty = true;
     this.applySettings();
   }
@@ -394,10 +402,17 @@ export class Viewport {
     // PBR-освещение/тени сохраняются. Экспорт карт всегда печётся при t=0 (bake по умолчанию).
     const now = performance.now();
     if (!this.lastFrame) this.lastFrame = now;
-    if (this.settings.playing && (this.animated || this.sparkParticles.points.visible)) {
-      this.animTime += (now - this.lastFrame) / 1000;
-      if (this.animated && this.doc) this.baker.bake(this.doc, this.animTime);
-      if (this.sparkParticles.points.visible) this.sparkParticles.update(this.animTime);
+    const sparkMoving = this.sparkParticles.points.visible && this.settings.sparkCount > 0 && this.settings.sparkSpeed > 0;
+    if (this.settings.playing && (this.animated || sparkMoving)) {
+      const delta = (now - this.lastFrame) / 1000;
+      if (this.animated && this.doc) {
+        this.animTime += delta;
+        this.baker.bake(this.doc, this.animTime);
+      }
+      if (sparkMoving) {
+        this.sparkTime += delta * this.settings.sparkSpeed;
+        this.sparkParticles.update(this.sparkTime);
+      }
       this.needsRender = true;
     }
     this.lastFrame = now;
