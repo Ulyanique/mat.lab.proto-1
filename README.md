@@ -1,2 +1,75 @@
-# mat.lab.proto-1
+# PROCMAT — процедурные PBR-материалы
 
+Редактор процедурных PBR-материалов: **граф нод → один GLSL-шейдер (MRT) → GPU-запекание бесшовных карт**
+(`baseColor`, `ORM`, `normal`, `height`, `emissive`, `transmission/thickness`) → `MeshPhysicalMaterial` в three.js.
+
+![PROCMAT](docs/media/screenshot.png)
+
+- 63 готовых материала (дерево, камень, металл, стекло, органика, синтетика) + библиотека «Мои»
+- Нодовый редактор с drag-and-drop связями, защитой от циклов и подсветкой совместимых сокетов
+- Вариации материалов (детерминированный PRNG), экспорт карт PNG (zip) до 2K, JSON-формат `procmat/1`
+- Горячие клавиши: `Ctrl+Z / Ctrl+Shift+Z` — undo/redo, `V` — вариация, `R` — случайный материал,
+  `Del` — удалить ноду, `Ctrl+D` — дублировать, `F` — вписать граф, `ПКМ` — добавить ноду
+
+## Быстрый старт
+
+```bash
+npm ci
+npm run dev        # http://localhost:5173
+npm run build      # tsc + vite → dist/index.html (single-file)
+```
+
+## Проверки
+
+```bash
+npm run typecheck      # tsc --noEmit
+npm run lint           # eslint --max-warnings 0
+npm test               # vitest — 88 юнит-тестов (node)
+npm run test:coverage  # покрытие: 93% строк ядра
+npm run test:visual    # smoke в портативном Chromium (@sparticuz/chromium): UI + WebGL + скриншот
+```
+
+CI-конфиг лежит в [`.github/workflows-updates/ci.yml`](.github/workflows-updates/ci.yml)
+(GitHub Actions запускает workflow только из `.github/workflows/` — перенесите файл вручную, когда будете включать CI).
+
+## Архитектура
+
+```
+materials/*.json ──(экспорт)──► src/lib/matgen/presets/*.ts   ← единый источник правды
+                                      │
+src/lib/matgen/   ядро (переносимое, зависит только от three)
+  nodes.ts        определения нод: сокеты, параметры, emit() → GLSL
+  compiler.ts     граф → один фрагмент-шейдер; параметры = uniform'ы
+  baker.ts        запекание MRT → карты + пост-проход (нормали, авто-AO) + экспорт PNG
+  material.ts     карты → MeshPhysicalMaterial
+  normalize.ts    импорт: коэрция типов, санитизация id, анти-циклы
+  vary.ts         детерминированные вариации (mulberry32)
+  graphOps.ts     операции с графом + canConnect() с причиной отказа
+src/app/          чистая логика приложения: undo/redo-история, персистентность, имена файлов
+src/ui/           React-компоненты (GraphEditor, Inspector, Library, контролы)
+src/viewport/     three.js-сцена: окружения, свет, режимы просмотра, dispose
+tests/visual/     smoke-тест в портативном Chromium
+```
+
+Ключевые инварианты ядра (подробнее — в [`src/lib/matgen/README.md`](src/lib/matgen/README.md)):
+
+- правка слайдера обновляет **uniform'ы**, шейдер не пересобирается;
+- все шумы периодические → текстуры бесшовные; целочисленные масштабы гарантируют тайлинг;
+- импорт любого JSON безопасен: невалидные значения отбраковываются, циклы дают понятную ошибку.
+
+## Формат материала
+
+Схема `procmat/1`: `phys` (параметры MeshPhysicalMaterial) + `nodes[]` (граф).
+Полное описание — в [`src/lib/matgen/README.md`](src/lib/matgen/README.md).
+Пресеты в `materials/*.json` генерируются из TS: `npm run export:materials`
+(рассинхрон ловит тест `presets.test.ts`).
+
+## Связанные репозитории
+
+Параллельный прототип [mat.lab.proto-2](https://github.com/Ulyanique/mat.lab.proto-2) —
+обмен опытом ведётся через [`docs/exchange/`](docs/exchange/README.md).
+Правила для AI-агентов — в [`AGENTS.md`](AGENTS.md).
+
+## Лицензия
+
+MIT © Ulyanique
