@@ -79,7 +79,8 @@ docs/labs/        — зеркало стандартов экосистемы L
 ## 6. Тестирование
 
 - **Юнит (Vitest, node):** всё в `src/**/__tests__/*.test.ts` — matgen (compiler, normalize,
-  graphOps, vary, layout, nodes, material, presets-parity) и `src/app` (history, persist, filename).
+  graphOps, vary, layout, nodes, material, presets-parity, **presets-sweep** — property-based
+  крайних значений параметров по образцу parts4 `test-all`) и `src/app` (history, persist, filename).
   Новая логика = новые тесты; регрессия = тест, воспроизводящий баг, ПЕРЕД фиксом.
 - **Визуальный (smoke):** `npm run test:visual` — единственный способ проверить WebGL.
   Использует **портативный Chromium от sparticuz** (`@sparticuz/chromium` + `puppeteer-core`):

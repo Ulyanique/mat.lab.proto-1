@@ -3,7 +3,11 @@ import tseslint from "typescript-eslint";
 import reactHooks from "eslint-plugin-react-hooks";
 
 export default tseslint.config(
-  { ignores: ["dist/**", "coverage/**", "node_modules/**", "tests/visual/artifacts/**"] },
+  {
+    // docs/labs — байтовое зеркало канона Google Drive (SHA256 сверяется с
+    // manifest.json): линтовать/автофиксировать его нельзя — только дословная копия.
+    ignores: ["dist/**", "coverage/**", "node_modules/**", "tests/visual/artifacts/**", "docs/labs/**"],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
