@@ -66,8 +66,15 @@ tests/visual/     smoke-тест в портативном Chromium
 
 ## Связанные репозитории
 
-Параллельный прототип [mat.lab.proto-2](https://github.com/Ulyanique/mat.lab.proto-2) —
-обмен опытом ведётся через [`docs/exchange/`](docs/exchange/README.md).
+Этот проект — часть экосистемы **LABS**: универсальные стандарты (включая UI/UX),
+реестры практик и репозиториев — в папке `arena.ai/LABS` Google Drive
+(«папка обмена экосистемы LABS»), зеркало — [`docs/labs/`](docs/labs/README.md).
+
+Обмен опытом через [`docs/exchange/`](docs/exchange/README.md):
+[mat.lab.proto-2](https://github.com/Ulyanique/mat.lab.proto-2),
+[parts.lab.proto-1…4](https://github.com/Ulyanique/parts.lab.proto-1)
+(записи: [proto-2](docs/exchange/2026-12-04-proto-2-review.md),
+[parts-1…4](docs/exchange/2026-12-04-parts-1-4-cross-review.md)).
 Правила для AI-агентов — в [`AGENTS.md`](AGENTS.md).
 
 ## Лицензия

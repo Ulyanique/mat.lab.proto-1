@@ -1,9 +1,14 @@
 # Обмен опытом: mat.lab.proto-1 ↔ mat.lab.proto-2
 
-Эта папка — журнал обмена между параллельными прототипами:
+Эта папка — журнал обмена опытом между параллельными прототипами экосистемы LABS:
 
 - **proto-1** (этот репозиторий) — `Ulyanique/mat.lab.proto-1`
 - **proto-2** — `Ulyanique/mat.lab.proto-2`
+- **parts.proto-1…4** — `Ulyanique/parts.lab.proto-{1..4}` (конструктор деталей)
+
+Канон стандартов и общий журнал всей экосистемы — папка `arena.ai/LABS` на Google Drive
+(«папка обмена экосистемы LABS», см. [docs/labs/EXCHANGE.md](../labs/EXCHANGE.md));
+крупные результаты из этого журнала дублируются туда.
 
 ## Зачем
 
@@ -18,6 +23,8 @@
 2. **Как:**
    ```bash
    git clone --depth 1 https://github.com/Ulyanique/mat.lab.proto-2 /tmp/proto2
+   # обзор семейства деталей:
+   for i in 1 2 3 4; do git clone --depth 1 https://github.com/Ulyanique/parts.lab.proto-$i /tmp/parts$i; done
    ```
    Сравнить: `package.json` (стек/скрипты), ядро (`src/lib/procmat` vs `src/lib/matgen`),
    стейт (`src/studio/store.ts` vs `src/App.tsx`), UI, тесты/CI (если появились).
@@ -53,3 +60,6 @@
 
 - [2026-12-04-proto-2-review.md](2026-12-04-proto-2-review.md) — первый обзор: найденные
   фичи proto-2, предложенная дорожная карта, расхождение схем `procmat/1`.
+- [2026-12-04-parts-1-4-cross-review.md](2026-12-04-parts-1-4-cross-review.md) — обзор
+  семейства parts.proto-1…4: property-based тесты каталога, каталог-данные, единый стек,
+  что берём/предлагаем/не переносим (дубль — в Drive `arena.ai/LABS`).

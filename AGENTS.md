@@ -47,7 +47,8 @@ src/viewport/     — three.js-обёртка (Viewport class): сцена, ок
 src/utils/        — мелкие помощники (cn)
 materials/        — экспортированные JSON пресетов (GENERATED из TS — не править руками!)
 tests/visual/     — e2e smoke на портативном Chromium
-docs/exchange/    — обмен опытом с mat.lab.proto-2
+docs/exchange/    — журнал обмена опытом (mat.lab.proto-2, parts.lab.proto-1…4)
+docs/labs/        — зеркало стандартов экосистемы LABS (канон — Drive `arena.ai/LABS`)
 ```
 
 Правила модульности:
@@ -108,6 +109,8 @@ git clone --depth 1 https://github.com/Ulyanique/mat.lab.proto-2 /tmp/proto2
 4. ⚠️ **Схемы расходятся:** оба репо заявляют `procmat/1`, но форматы несовместимы
    (связи-объекты vs строки `"node.out"`, `inputs` vs `in`, `{pos,color}` vs `{p,c}`).
    Не импортировать JSON из proto-2 напрямую! См. `docs/exchange/2026-12-04-proto-2-review.md`.
+5. Обзор семейства `parts.lab.proto-1…4` и вклад в стандарты экосистемы — §9 и
+   `docs/exchange/2026-12-04-parts-1-4-cross-review.md`.
 
 ## 8. Стиль кода
 
@@ -118,3 +121,24 @@ git clone --depth 1 https://github.com/Ulyanique/mat.lab.proto-2 /tmp/proto2
 - Имена: функции — глаголы, компоненты — существительные, константы — SCREAMING_SNAKE.
 - Новые ноды: запись в `nodes.ts` (дефолты в диапазонах!) + тип попадает в тест `nodes.test.ts`
   автоматически; новый материал — функция на DSL `Mat` в `presets/*.ts` + `export:materials`.
+
+## 9. Экосистема LABS и Google Drive
+
+**LABS** — общая экосистема проектов (mat, parts, archon, cinematic и др.): универсальные
+стандарты, включая UI/UX, чтобы проекты были совместимы насколько возможно. Канон —
+папка `arena.ai/LABS` на подключённом Google Drive; она же **папка обмена всей экосистемыLABS** (регламент — `EXCHANGE.md` там же, зеркало — `docs/labs/` этого репо).
+
+1. **Правки стандартов:** сначала Drive (канон), затем обновить копии в `docs/labs/`
+   по `docs/labs/EXCHANGE.md`. При одновременных правках соседей — читать актуальную
+   версию, слиять, не затирать чужое; после публикации сверить версии.
+2. **Записи обмена:** `docs/exchange/YYYY-MM-DD-*.md` (шаблон в `docs/exchange/README.md`);
+   крупные результаты дублировать файлом в Drive `arena.ai/LABS`.
+3. **Перед обзором соседа:** `git clone --depth 1`, зафиксировать commit и лицензию
+   (семейство parts — MIT); находки → `PRACTICES.md` / `REPOSITORIES-*.md` (Drive) и
+   отдельная запись в `docs/exchange/`.
+4. **Полезные репозитории** фиксировать в `REPOSITORIES-USED.md` (используемые) или
+   `REPOSITORIES-CANDIDATES.md` (потенциальные) — оба реестра в Drive и в `docs/labs/`.
+5. **Лучшие практики** (включая установку sparticuz-chromium) — в `PRACTICES.md` и
+   `BROWSER-TESTING.md`; переносить практику в этот репо только с доказательством и границей.
+6. Актуальные обзоры: `docs/exchange/2026-12-04-proto-2-review.md`,
+   `docs/exchange/2026-12-04-parts-1-4-cross-review.md`.
