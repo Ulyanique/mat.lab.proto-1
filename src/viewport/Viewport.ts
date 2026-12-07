@@ -481,11 +481,10 @@ export class Viewport {
     return new Promise((res) => this.renderer.domElement.toBlob((b) => res(b!), "image/png"));
   }
 
-  async exportMaps(size: number) {
-    if (!this.doc) return [];
-    const files = await this.baker.exportMaps(this.doc, size);
-    this.dirty = true;
-    return files;
+  async exportMaps(size: number, doc?: MaterialDoc) {
+    const snapshot = doc ?? this.doc;
+    if (!snapshot) return [];
+    return this.baker.exportMaps(snapshot, size);
   }
 
   dispose() {

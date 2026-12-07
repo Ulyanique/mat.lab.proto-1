@@ -62,6 +62,7 @@ export default function App() {
   const [info, setInfo] = useState<BakeInfo>({ ms: 0, error: null });
   const [exportSize, setExportSize] = useState(2048);
   const [busy, setBusy] = useState(false);
+  const exporting = useRef(false);
   const [toast, setToast] = useState("");
   const [split, setSplit] = useState(0.55);
   const vp = useRef<Viewport | null>(null);
@@ -224,20 +225,25 @@ export default function App() {
     }
   };
   const exportZip = async () => {
-    if (!vp.current) return;
+    const viewport = vp.current;
+    if (!viewport || exporting.current) return;
+    exporting.current = true;
+    const size = exportSize;
     setBusy(true);
     try {
+      const d = cloneDoc(docRef.current);
       await new Promise((r) => setTimeout(r, 30));
-      const files = await vp.current.exportMaps(exportSize);
+      const files = await viewport.exportMaps(size, d);
       const zip = new JSZip();
-      const d = docRef.current;
       files.forEach((f) => zip.file(f.name, f.blob));
       zip.file("material.procmat.json", JSON.stringify(d, null, 2));
-      download(await zip.generateAsync({ type: "blob" }), `${slug(d.name)}_${exportSize}.zip`);
+      download(await zip.generateAsync({ type: "blob" }), `${slug(d.name)}_${size}.zip`);
     } catch (e) {
       say("Ошибка экспорта: " + (e as Error).message);
+    } finally {
+      exporting.current = false;
+      setBusy(false);
     }
-    setBusy(false);
   };
   const screenshot = async () => {
     if (!vp.current) return;

@@ -8,7 +8,7 @@ export async function compareEmberExports(oldDoc) {
   try {
     const oldFiles = await baker.exportMaps(oldDoc, 64);
     const current = getPreset("fire_embers");
-    baker.bake(current, 3); // экспорт обязан вернуться к t=0 после живого кадра
+    baker.bake(current, 3); // отдельный экспорт обязан запечь t=0 после живого кадра
     const newFiles = await baker.exportMaps(current, 64);
     if (baker.error) throw new Error(baker.error);
     if (oldFiles.length !== newFiles.length) throw new Error("разное количество карт");

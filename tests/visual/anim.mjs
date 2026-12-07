@@ -13,7 +13,8 @@
  * для искр: npm run test:anim -- --sparks; для эффекта сцены: npm run test:anim -- --particles;
  * для углей и сравнения t=0 со старым пресетом: npm run test:anim -- --embers;
  * для ореола: npm run test:anim -- --bloom;
- * для дыма сцены: npm run test:anim -- --scene-smoke
+ * для дыма сцены: npm run test:anim -- --scene-smoke;
+ * для изолированного экспорта: npm run test:anim -- --export-live
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -32,6 +33,7 @@ const particles = process.argv.includes("--particles");
 const embers = process.argv.includes("--embers");
 const bloom = process.argv.includes("--bloom");
 const sceneSmoke = process.argv.includes("--scene-smoke");
+const exportLive = process.argv.includes("--export-live");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -224,7 +226,7 @@ try {
     } catch {
       /* приватный режим и т.п. */
     }
-  }, particles, staticEmbers, bloom || sceneSmoke);
+  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive);
   const errors = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
@@ -247,6 +249,56 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (exportLive) {
+    const result = await race(page.evaluate(async () => {
+      const { testConcurrentExport } = await import("/tests/visual/export-concurrency.mjs");
+      return testConcurrentExport();
+    }), 60_000, "проверка конкурентного WebGL-экспорта");
+    log(`экспорт: ${result.maps} карт, ${result.frames} живых кадров, ресурсы после ошибки освобождены`);
+    await pick(page, "лав", "Лава", 600);
+    const exportButton = "Карты PNG (zip)";
+    const selected = await page.evaluate((label) => {
+      const button = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+      const options = button?.parentElement?.parentElement?.querySelectorAll("button");
+      const size = [...(options ?? [])].find((b) => b.textContent.trim() === "512");
+      if (!size) return false;
+      size.click(); return true;
+    }, exportButton);
+    if (!selected) fail("не найден размер экспорта 512");
+    await sleep(300);
+    await page.evaluate(() => { window.__lastDownloadBlob = null; });
+    await clickSeg(page, exportButton);
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 60_000 });
+    await page.evaluate(() => {
+      window.__zipBefore = window.__lastDownloadBlob;
+      window.__lastDownloadBlob = null;
+      const original = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+        return original.call(this, (blob) => setTimeout(() => callback(blob), 150), ...args);
+      };
+      window.__restoreToBlob = () => { HTMLCanvasElement.prototype.toBlob = original; };
+    });
+    await clickGroup(page, "Анимация", "▶");
+    await sleep(120);
+    await clickSeg(page, exportButton);
+    await sleep(100);
+    await clickGroup(page, "Анимация", "Пауза");
+    await pick(page, "дуб", "Дуб", 300);
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 60_000 });
+    await page.evaluate(() => window.__restoreToBlob());
+    const differences = await race(page.evaluate(async () => {
+      const { compareZips } = await import("/tests/visual/compare-zips.mjs");
+      return compareZips(window.__zipBefore, window.__lastDownloadBlob);
+    }), 30_000, "сравнение ZIP при смене материала");
+    if (differences.length) fail(`живой экспорт не совпадает со снимком до смены материала: ${differences.join(", ")}`);
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close();
+    vite.kill("SIGTERM");
+    console.log("✓ export-live: изоляция карт, параллельные экспорты, ошибки, снимок материала и JSON");
+    process.exit(0);
+  }
 
   if (sceneSmoke) {
     // Статичные угли: проверяем частицы независимо от анимации материала.
