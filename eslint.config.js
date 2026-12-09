@@ -44,6 +44,7 @@ export default tseslint.config(
         setInterval: "readonly",
         clearInterval: "readonly",
         HTMLCanvasElement: "readonly",
+        MutationObserver: "readonly",
         fetch: "readonly",
         document: "readonly",
         window: "readonly",

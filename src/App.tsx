@@ -8,6 +8,7 @@ import { normalizeSmokeSettings } from "@/viewport/smokeParticles";
 import { createHistory } from "@/app/history";
 import { loadJSON, saveJSON } from "@/app/persist";
 import { download, slug } from "@/app/filename";
+import { mapProgress, type ExportProgress } from "@/app/exportProgress";
 import GraphEditor from "@/ui/GraphEditor";
 import { Inspector, Library } from "@/ui/panels";
 import ViewportPanel from "@/ui/ViewportPanel";
@@ -61,7 +62,7 @@ export default function App() {
   });
   const [info, setInfo] = useState<BakeInfo>({ ms: 0, error: null });
   const [exportSize, setExportSize] = useState(2048);
-  const [busy, setBusy] = useState(false);
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const exporting = useRef(false);
   const [toast, setToast] = useState("");
   const [split, setSplit] = useState(0.55);
@@ -229,20 +230,22 @@ export default function App() {
     if (!viewport || exporting.current) return;
     exporting.current = true;
     const size = exportSize;
-    setBusy(true);
+    setExportProgress({ stage: "baking" });
     try {
       const d = cloneDoc(docRef.current);
       await new Promise((r) => setTimeout(r, 30));
-      const files = await viewport.exportMaps(size, d);
+      const files = await viewport.exportMaps(size, d, (progress) => setExportProgress(mapProgress(progress)));
+      setExportProgress({ stage: "zip", total: files.length });
       const zip = new JSZip();
       files.forEach((f) => zip.file(f.name, f.blob));
       zip.file("material.procmat.json", JSON.stringify(d, null, 2));
       download(await zip.generateAsync({ type: "blob" }), `${slug(d.name)}_${size}.zip`);
+      say("Экспорт ZIP завершён");
     } catch (e) {
       say("Ошибка экспорта: " + (e as Error).message);
     } finally {
       exporting.current = false;
-      setBusy(false);
+      setExportProgress(null);
     }
   };
   const screenshot = async () => {
@@ -288,7 +291,7 @@ export default function App() {
           }}
         />
         <div className="ml-auto flex min-w-0 items-center gap-3 text-[10px] text-[#8a8a92]">
-          {toast && <span className="text-white">{toast}</span>}
+          <span role="status" aria-live="polite" aria-atomic="true" className="text-white">{toast}</span>
           {info.error ? (
             <span className="max-w-[420px] truncate text-[#ff7b72]" title={info.error}>
               Ошибка шейдера: {info.error.split("\n")[0]}
@@ -352,7 +355,7 @@ export default function App() {
           onExportJson={exportJson}
           onCopyJson={copyJson}
           onScreenshot={screenshot}
-          busy={busy}
+          exportProgress={exportProgress}
         />
       </aside>
     </div>

@@ -24,13 +24,18 @@ const material = createMaterial(doc, maps, [2, 1]); // MeshPhysicalMaterial (rep
 mesh.material = material;
 
 // PNG-карты (8 bit): [{ name: "basecolor.png", blob }, ...]
-const files = await baker.exportMaps(doc, 2048);
+const files = await baker.exportMaps(doc, 2048, ({ completed, total, name }) => {
+  console.log(`Готово ${completed} из ${total}: ${name}`);
+});
 ```
 
 Экспорт запекает отдельный набор временных GPU-таргетов при `t=0`, не меняя карты и
 разрешение живого `baker`. Параллельные экспорты изолированы; состояние renderer возвращается
 до каждого асинхронного ожидания. Временные ресурсы освобождаются и при ошибке. Для больших
 разрешений необходима дополнительная GPU-память; используйте меньшее разрешение при нехватке.
+Необязательный callback вызывается после кодирования каждой карты: `completed` растёт от 1
+до `total`, `name` — имя готового PNG. Это не процент прошедшего времени и не включает
+упаковку ZIP. Ошибка callback прерывает экспорт; ресурсы при этом освобождаются.
 
 Нужен WebGL2 + `EXT_color_buffer_float` (есть почти везде). Пересборка при изменении `doc`: снова `baker.bake(doc)` и
 `applyMaterial(material, doc, maps, repeat)`.

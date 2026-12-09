@@ -73,6 +73,15 @@ export interface BakedMaps {
   height: THREE.Texture;
 }
 
+/** Счётчик готовых PNG, не оценка прошедшего времени. */
+export interface MapExportProgress {
+  completed: number;
+  total: number;
+  name: string;
+}
+
+export type MapExportProgressCallback = (progress: MapExportProgress) => void;
+
 type Uniforms = Record<string, THREE.IUniform>;
 
 function makeUniforms(specs: UniformSpec[]): Uniforms {
@@ -289,19 +298,19 @@ export class MaterialBaker {
   }
 
   /** Изолированный снимок карт при t=0: не изменяет живые RT или разрешение предпросмотра. */
-  async exportMaps(doc: MaterialDoc, size: number): Promise<{ name: string; blob: Blob }[]> {
+  async exportMaps(doc: MaterialDoc, size: number, onProgress?: MapExportProgressCallback): Promise<{ name: string; blob: Blob }[]> {
     const snapshot = new MaterialBaker(this.renderer);
     try {
       snapshot.setResolution(size);
       const maps = snapshot.bake(doc, 0);
       if (snapshot.error || !maps) throw new Error(snapshot.error ?? "Не удалось запечь карты");
-      return await snapshot.readMaps(maps, size);
+      return await snapshot.readMaps(maps, size, onProgress);
     } finally {
       snapshot.dispose();
     }
   }
 
-  private async readMaps(m: BakedMaps, size: number): Promise<{ name: string; blob: Blob }[]> {
+  private async readMaps(m: BakedMaps, size: number, onProgress?: MapExportProgressCallback): Promise<{ name: string; blob: Blob }[]> {
     const r = this.renderer;
     const rt = new THREE.WebGLRenderTarget(size, size, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, depthBuffer: false, generateMipmaps: false });
     const jobs: [string, THREE.Texture, number][] = [
@@ -339,6 +348,7 @@ export class MaterialBaker {
           (b) => b ? resolve(b) : reject(new Error(`Не удалось закодировать ${name}.png`)), "image/png",
         ));
         files.push({ name: `${name}.png`, blob });
+        onProgress?.({ completed: files.length, total: jobs.length, name: `${name}.png` });
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
       return files;

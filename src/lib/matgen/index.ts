@@ -5,7 +5,7 @@
 export * from "./types";
 export { NODE_DEFS, NODE_LIST, defaultParams, isAnimated } from "./nodes";
 export { compile, hexToLinear, rgbToHex, hexToRgb, linearToSrgb, srgbToLinear } from "./compiler";
-export { MaterialBaker, type BakedMaps } from "./baker";
+export { MaterialBaker, type BakedMaps, type MapExportProgress, type MapExportProgressCallback } from "./baker";
 export { applyMaterial, createMaterial } from "./material";
 export { varyDoc, makeRng, cloneDoc, jitterColor, lerpColor } from "./vary";
 export { autoLayout, nodeHeight } from "./layout";

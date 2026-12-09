@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { MaterialBaker, applyMaterial, isAnimated, type MaterialDoc } from "@/lib/matgen";
+import { MaterialBaker, applyMaterial, isAnimated, type MapExportProgressCallback, type MaterialDoc } from "@/lib/matgen";
 import { normalizeSparkSettings, SparkParticles, SPARK_COUNT } from "./sparkParticles";
 import { DEFAULT_BLOOM_STRENGTH, normalizeBloomStrength, SceneBloom } from "./sceneBloom";
 import { DEFAULT_SMOKE_DENSITY, DEFAULT_SMOKE_SPEED, normalizeSmokeSettings, SmokeParticles } from "./smokeParticles";
@@ -481,10 +481,10 @@ export class Viewport {
     return new Promise((res) => this.renderer.domElement.toBlob((b) => res(b!), "image/png"));
   }
 
-  async exportMaps(size: number, doc?: MaterialDoc) {
+  async exportMaps(size: number, doc?: MaterialDoc, onProgress?: MapExportProgressCallback) {
     const snapshot = doc ?? this.doc;
     if (!snapshot) return [];
-    return this.baker.exportMaps(snapshot, size);
+    return this.baker.exportMaps(snapshot, size, onProgress);
   }
 
   dispose() {

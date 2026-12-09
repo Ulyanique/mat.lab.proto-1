@@ -48,12 +48,16 @@ export async function testConcurrentExport() {
       if (frames === 2) baker.setResolution(64);
       baker.bake(doc, frames * 0.17);
     }, 8);
-    const a = baker.exportMaps(doc, 64);
-    const b = baker.exportMaps(doc, 64);
+    const progressA = [], progressB = [];
+    const a = baker.exportMaps(doc, 64, (p) => progressA.push(p));
+    const b = baker.exportMaps(doc, 64, (p) => progressB.push(p));
     if (renderer.getRenderTarget() !== marker) throw new Error("target не возвращён до ожидания readback");
     const [first, second] = await Promise.all([a, b]);
     clearInterval(interval); interval = undefined;
     if (frames < 2 || reads !== 18 || baker.resolution !== 64) throw new Error(`нет пересечения с живыми кадрами: ${frames}, ${reads}`);
+    for (const progress of [progressA, progressB]) {
+      if (progress.length !== 9 || progress.some((p, i) => p.completed !== i + 1 || p.total !== 9 || p.name !== baseline[i].name)) throw new Error("некорректный прогресс параллельного экспорта");
+    }
     const differences = [...await compare(baseline, first), ...await compare(baseline, second)];
     if (differences.length) throw new Error(`экспорт изменился при живых кадрах: ${differences.join(", ")}`);
     if (renderer.getRenderTarget() !== marker || renderer.debug.onShaderError !== originalHandler) throw new Error("после параллельного экспорта renderer не восстановлен");

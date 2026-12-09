@@ -278,10 +278,20 @@ try {
         return original.call(this, (blob) => setTimeout(() => callback(blob), 150), ...args);
       };
       window.__restoreToBlob = () => { HTMLCanvasElement.prototype.toBlob = original; };
+      window.__exportStates = [];
+      const record = () => {
+        const group = document.querySelector('[aria-label="Экспорт карт"]');
+        const status = group?.querySelector('[role="status"]')?.textContent;
+        const bar = group?.querySelector('progress');
+        if (status) window.__exportStates.push({ status, value: bar?.value ?? null, max: bar?.max ?? null });
+      };
+      window.__exportObserver = new MutationObserver(record);
+      window.__exportObserver.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
     });
     await clickGroup(page, "Анимация", "▶");
     await sleep(120);
     await clickSeg(page, exportButton);
+    await page.waitForFunction((label) => [...document.querySelectorAll("button")].some((b) => b.textContent.trim() === label && b.disabled), {}, exportButton);
     await sleep(100);
     await clickGroup(page, "Анимация", "Пауза");
     await pick(page, "дуб", "Дуб", 300);
@@ -292,11 +302,35 @@ try {
       return compareZips(window.__zipBefore, window.__lastDownloadBlob);
     }), 30_000, "сравнение ZIP при смене материала");
     if (differences.length) fail(`живой экспорт не совпадает со снимком до смены материала: ${differences.join(", ")}`);
+    const states = await page.evaluate(() => {
+      window.__exportObserver.disconnect();
+      return window.__exportStates;
+    });
+    if (!states.some((s) => s.status === "Подготовка карт…") || !states.some((s) => s.status === "Готово карт: 9 из 9 · Упаковка ZIP…")) fail(`не видны этапы экспорта: ${JSON.stringify(states)}`);
+    const steps = states.filter((s) => s.value !== null);
+    if (!steps.length || steps.some((s) => s.max !== 9 || s.value < 1 || s.value > 9)) fail(`неверный индикатор карт: ${JSON.stringify(steps)}`);
+    await page.waitForFunction((label) => [...document.querySelectorAll("button")].some((b) => b.textContent.trim() === label && !b.disabled), {}, exportButton);
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="status"]')].some((el) => el.textContent.includes("Экспорт ZIP завершён")));
+    // Сбой кодирования не должен оставлять блокировку или сообщение о завершении.
+    await page.evaluate(() => {
+      window.__lastDownloadBlob = null;
+      const original = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (callback) { callback(null); };
+      window.__restoreToBlob = () => { HTMLCanvasElement.prototype.toBlob = original; };
+    });
+    await clickSeg(page, exportButton);
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="status"]')].some((el) => el.textContent.includes("Ошибка экспорта: Не удалось закодировать")), { timeout: 30_000 });
+    await page.waitForFunction((label) => [...document.querySelectorAll("button")].some((b) => b.textContent.trim() === label && !b.disabled), {}, exportButton);
+    const failedUi = await page.evaluate(() => {
+      window.__restoreToBlob();
+      return { progress: !!document.querySelector('[aria-label="Экспорт карт"] [role="status"]')?.textContent || !!document.querySelector('[aria-label="Готовность карт PNG"]'), download: !!window.__lastDownloadBlob };
+    });
+    if (failedUi.progress || failedUi.download) fail("UI или скачивание не восстановлены после ошибки экспорта");
     if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
     clearTimeout(watchdog);
     await browser.close();
     vite.kill("SIGTERM");
-    console.log("✓ export-live: изоляция карт, параллельные экспорты, ошибки, снимок материала и JSON");
+    console.log("✓ export-live: изоляция карт, прогресс, ошибки, снимок материала и JSON");
     process.exit(0);
   }
 

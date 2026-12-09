@@ -39,7 +39,8 @@ describe("изолированный экспорт карт", () => {
     let resume!: () => void;
     const wait = new Promise<void>((resolve) => { resume = resolve; });
     renderer.readRenderTargetPixelsAsync.mockImplementationOnce(() => wait);
-    const exportPromise = baker.exportMaps(doc, 4);
+    const progress = vi.fn();
+    const exportPromise = baker.exportMaps(doc, 4, progress);
     expect(renderer.getRenderTarget()).toBe(marker);
     expect(renderer.debug.onShaderError).toBe(handler);
     expect(baker.maps).toBe(maps);
@@ -51,6 +52,7 @@ describe("изолированный экспорт карт", () => {
     resume();
     const files = await exportPromise;
     expect(files.map((f) => f.name)).toEqual(["basecolor.png", "normal.png", "roughness.png", "metallic.png", "ao.png", "height.png", "emission.png", "transmission.png", "orm.png"]);
+    expect(progress.mock.calls.map(([value]) => value)).toEqual(files.map((f, i) => ({ completed: i + 1, total: 9, name: f.name })));
     expect(baker.maps).toBe(updated);
     expect(baker.resolution).toBe(16);
     expect(renderer.getRenderTarget()).toBe(marker);
@@ -75,6 +77,19 @@ describe("изолированный экспорт карт", () => {
     }
   });
 
+  it("не сообщает о готовности неуспешных карт и освобождает ресурсы при ошибке колбэка", async () => {
+    const { baker, renderer, marker } = fakeRenderer();
+    const geometryDispose = vi.spyOn(THREE.BufferGeometry.prototype, "dispose");
+    const progress = vi.fn(() => { throw new Error("callback failure"); });
+    try {
+      await expect(baker.exportMaps(getPreset("fire_lava")!, 4, progress)).rejects.toThrow("callback failure");
+      expect(progress).toHaveBeenCalledOnce();
+      expect(progress).toHaveBeenCalledWith({ completed: 1, total: 9, name: "basecolor.png" });
+      expect(renderer.getRenderTarget()).toBe(marker);
+      expect(geometryDispose).toHaveBeenCalled();
+    } finally { geometryDispose.mockRestore(); baker.dispose(); marker.dispose(); }
+  });
+
   it("восстанавливает renderer и освобождает ресурсы при ошибке запекания", async () => {
     const { baker, renderer, marker, handler } = fakeRenderer();
     const geometryDispose = vi.spyOn(THREE.BufferGeometry.prototype, "dispose");
@@ -92,7 +107,9 @@ describe("изолированный экспорт карт", () => {
   it("сообщает об ошибке кодирования PNG и возвращает renderer", async () => {
     const { baker, renderer, marker, canvas } = fakeRenderer();
     canvas.toBlob = (cb) => cb(null);
-    await expect(baker.exportMaps(getPreset("fire_lava")!, 4)).rejects.toThrow("Не удалось закодировать basecolor.png");
+    const progress = vi.fn();
+    await expect(baker.exportMaps(getPreset("fire_lava")!, 4, progress)).rejects.toThrow("Не удалось закодировать basecolor.png");
+    expect(progress).not.toHaveBeenCalled();
     expect(renderer.getRenderTarget()).toBe(marker);
     baker.dispose(); marker.dispose();
   });

@@ -4,6 +4,7 @@ import type { Backdrop, EnvName, Stage, ViewSettings } from "@/viewport/Viewport
 import { MAX_SPARK_COUNT, SPARK_SIZE_RANGE, SPARK_SPEED_RANGE } from "@/viewport/sparkParticles";
 import { BLOOM_STRENGTH_RANGE } from "@/viewport/sceneBloom";
 import { SMOKE_DENSITY_RANGE, SMOKE_SPEED_RANGE } from "@/viewport/smokeParticles";
+import { exportProgressText, type ExportProgress } from "@/app/exportProgress";
 import { ColorField, NumberField } from "./controls";
 
 // ---------- Библиотека ----------
@@ -86,7 +87,7 @@ function Seg<T extends string | number>({ value, options, onChange, label }: { v
 }
 
 export function Inspector({
-  doc, onEdit, settings, onSettings, exportSize, setExportSize, onExportZip, onExportJson, onCopyJson, onScreenshot, busy,
+  doc, onEdit, settings, onSettings, exportSize, setExportSize, onExportZip, onExportJson, onCopyJson, onScreenshot, exportProgress,
 }: {
   doc: MaterialDoc;
   onEdit: (fn: (d: MaterialDoc) => void, key?: string) => void;
@@ -98,7 +99,7 @@ export function Inspector({
   onExportJson: () => void;
   onCopyJson: () => void;
   onScreenshot: () => void;
-  busy: boolean;
+  exportProgress: ExportProgress | null;
 }) {
   const groups = Array.from(new Set(PHYS_DEFS.map((d) => d.group)));
   return (
@@ -208,10 +209,16 @@ export function Inspector({
           <Seg<number> value={exportSize} options={[[512, "512"], [1024, "1K"], [2048, "2K"]]} onChange={setExportSize} />
         </Row>
         <div className="grid grid-cols-2 gap-1.5 pt-1">
-          <button className="btn" disabled={busy} onClick={onExportZip}>{busy ? "…" : "Карты PNG (zip)"}</button>
+          <button className="btn" disabled={!!exportProgress} onClick={onExportZip}>Карты PNG (zip)</button>
           <button className="btn" onClick={onScreenshot}>Рендер PNG</button>
           <button className="btn" onClick={onExportJson}>JSON файл</button>
           <button className="btn" onClick={onCopyJson}>Копировать JSON</button>
+        </div>
+        <div className="space-y-1 text-[11px] text-[#c4c4c8]" aria-label="Экспорт карт">
+          <div role="status" aria-live="polite" aria-atomic="true">{exportProgress ? exportProgressText(exportProgress) : ""}</div>
+          {exportProgress?.stage === "maps" && (
+            <progress className="h-1.5 w-full accent-[#d8d8db]" aria-label="Готовность карт PNG" value={exportProgress.completed} max={exportProgress.total} />
+          )}
         </div>
       </Section>
     </div>
