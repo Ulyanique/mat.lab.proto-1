@@ -15,7 +15,8 @@
  * для ореола: npm run test:anim -- --bloom;
  * для дыма сцены: npm run test:anim -- --scene-smoke;
  * для изолированного экспорта: npm run test:anim -- --export-live;
- * для тонмаппинга: npm run test:anim -- --tone-mapping
+ * для тонмаппинга: npm run test:anim -- --tone-mapping;
+ * для повтора вида: npm run test:anim -- --view-tiling
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -36,6 +37,7 @@ const bloom = process.argv.includes("--bloom");
 const sceneSmoke = process.argv.includes("--scene-smoke");
 const exportLive = process.argv.includes("--export-live");
 const toneMapping = process.argv.includes("--tone-mapping");
+const viewTiling = process.argv.includes("--view-tiling");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -213,7 +215,7 @@ try {
   const page = await browser.newPage();
   page.setDefaultTimeout(15_000);
   // малое разрешение бейка: под SwiftShader перебейк на кадр должен быть дешёвым
-  const staticEmbers = embers || bloom || sceneSmoke || toneMapping ? JSON.parse(await readFile(path.join(root, "tests/visual/fixtures/embers-static.json"), "utf8")) : null;
+  const staticEmbers = embers || bloom || sceneSmoke || toneMapping || viewTiling ? JSON.parse(await readFile(path.join(root, "tests/visual/fixtures/embers-static.json"), "utf8")) : null;
   await page.evaluateOnNewDocument((sceneTest, oldDoc, captureDownload) => {
     try {
       localStorage.setItem("procmat.view.v1", JSON.stringify(sceneTest || oldDoc ? { resolution: 256, playing: false, sceneSparks: false, sceneBloom: false, sceneSmoke: false } : { resolution: 256, playing: false }));
@@ -228,7 +230,7 @@ try {
     } catch {
       /* приватный режим и т.п. */
     }
-  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive || toneMapping);
+  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive || toneMapping || viewTiling);
   const errors = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
@@ -251,6 +253,94 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (viewTiling) {
+    const label = "Повтор текстуры в виде";
+    const field = `[role="spinbutton"][aria-label="${label}"]`;
+    const spinValue = () => page.$eval(field, (el) => Number(el.getAttribute("aria-valuenow")));
+    if (await spinValue() !== 1) fail("старые настройки должны сохранять прежний повтор вида");
+    const off = dataUrlBuf(await shot(page));
+    const initialStatus = await status();
+    const exportButton = "Карты PNG (zip)";
+    const selected = await page.evaluate((text) => {
+      const button = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === text);
+      const options = button?.parentElement?.parentElement?.querySelectorAll("button");
+      const size = [...(options ?? [])].find((b) => b.textContent.trim() === "512");
+      if (!size) return false;
+      size.click(); return true;
+    }, exportButton);
+    if (!selected) fail("не найден размер экспорта 512");
+    await sleep(300);
+    await page.evaluate(() => { window.__lastDownloadBlob = null; });
+    await clickSeg(page, exportButton);
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 60_000 });
+    await page.evaluate(() => { window.__zipBefore = window.__lastDownloadBlob; window.__lastDownloadBlob = null; });
+    await setNumber(page, label, 2);
+    const twice = dataUrlBuf(await shot(page));
+    if (Buffer.compare(off, twice) === 0) fail("множитель вида не изменил текстуру объекта");
+    await writeFile(path.join(artifacts, "view-tiling-2.png"), twice);
+    if (await status() !== initialStatus) fail("изменение повтора инициировало bake");
+    await page.evaluate(() => { window.__lastDownloadBlob = null; });
+    await clickSeg(page, "Рендер PNG");
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 15_000 });
+    const png = Buffer.from(await page.evaluate(async () => Array.from(new Uint8Array(await window.__lastDownloadBlob.arrayBuffer()))));
+    if (Buffer.compare(twice, png) !== 0) fail("PNG не совпадает с предпросмотром повтора");
+    await page.evaluate(() => { window.__lastDownloadBlob = null; });
+    await clickSeg(page, exportButton);
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 60_000 });
+    const differences = await race(page.evaluate(async () => {
+      const { compareZips } = await import("/tests/visual/compare-zips.mjs");
+      return compareZips(window.__zipBefore, window.__lastDownloadBlob);
+    }), 30_000, "сравнение экспортов");
+    if (differences.length) fail(`повтор вида изменил экспорт: ${differences.join(", ")}`);
+    await clickSeg(page, "Цвет");
+    await sleep(300);
+    const debug = dataUrlBuf(await shot(page));
+    await setNumber(page, label, 1);
+    if (Buffer.compare(debug, dataUrlBuf(await shot(page))) !== 0) fail("повтор вида изменил представление карты");
+    await clickSeg(page, "Итог");
+    await sleep(300);
+    if (Buffer.compare(off, dataUrlBuf(await shot(page))) !== 0) fail("единичный множитель не вернул исходный вид");
+    await clickSeg(page, "Куб");
+    await sleep(500);
+    const cube = dataUrlBuf(await shot(page));
+    await setNumber(page, label, 2);
+    if (Buffer.compare(cube, dataUrlBuf(await shot(page))) === 0) fail("множитель не работает после смены формы");
+    await setNumber(page, label, 1);
+    if (Buffer.compare(cube, dataUrlBuf(await shot(page))) !== 0) fail("сброс множителя на кубе не восстановил кадр");
+    await setNumber(page, label, 2);
+    await pick(page, "лав", "Лава", 500);
+    await clickGroup(page, "Анимация", "▶");
+    await sleep(150);
+    await clickGroup(page, "Анимация", "Пауза");
+    await sleep(300);
+    const animatedTwice = dataUrlBuf(await shot(page));
+    await setNumber(page, label, 1);
+    const animatedOnce = dataUrlBuf(await shot(page));
+    if (Buffer.compare(animatedTwice, animatedOnce) === 0) fail("множитель не работает после анимационного bake");
+    await setNumber(page, label, 2);
+    if (Buffer.compare(animatedTwice, dataUrlBuf(await shot(page))) !== 0) fail("анимационный bake изменил множитель вида");
+    await sleep(300);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("procmat.view.v1") || "{}"));
+    if (saved.viewTiling !== 2) fail("множитель не сохранён в настройках вида");
+    const restored = await browser.newPage();
+    await restored.goto(URL_, { waitUntil: "networkidle0", timeout: 60_000 });
+    await restored.waitForSelector(field);
+    if (await restored.$eval(field, (el) => Number(el.getAttribute("aria-valuenow"))) !== 2) fail("сохранённый множитель не восстановился");
+    await restored.close();
+    const corrupt = await browser.newPage();
+    await corrupt.evaluateOnNewDocument(() => localStorage.setItem("procmat.view.v1", JSON.stringify({ resolution: 256, playing: false, viewTiling: "invalid" })));
+    await corrupt.goto(URL_, { waitUntil: "networkidle0", timeout: 60_000 });
+    await corrupt.waitForSelector(field);
+    if (await corrupt.$eval(field, (el) => Number(el.getAttribute("aria-valuenow"))) !== 1) fail("повреждённый множитель не нормализован");
+    await corrupt.close();
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close();
+    vite.kill("SIGTERM");
+    console.log("✓ view-tiling: повтор без bake, форма, PNG, карты и сохранение настроек");
+    process.exit(0);
+  }
 
   if (toneMapping) {
     const select = 'select[aria-label="Тонмаппинг"]';

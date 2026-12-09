@@ -58,6 +58,7 @@ jobs:
       - run: npm run test:anim -- --scene-smoke
       - run: npm run test:anim -- --export-live
       - run: npm run test:anim -- --tone-mapping
+      - run: npm run test:anim -- --view-tiling
       - name: Upload screenshot
         if: always()
         uses: actions/upload-artifact@v4

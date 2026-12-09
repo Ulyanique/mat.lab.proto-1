@@ -7,6 +7,7 @@ import { normalizeSparkSettings, SparkParticles, SPARK_COUNT } from "./sparkPart
 import { DEFAULT_BLOOM_STRENGTH, normalizeBloomStrength, SceneBloom } from "./sceneBloom";
 import { DEFAULT_SMOKE_DENSITY, DEFAULT_SMOKE_SPEED, normalizeSmokeSettings, SmokeParticles } from "./smokeParticles";
 import { DEFAULT_TONE_MAPPING, normalizeToneMapping, threeToneMapping, type ToneMapping } from "./toneMapping";
+import { DEFAULT_VIEW_TILING, normalizeViewTiling, previewRepeat } from "./viewTiling";
 
 export type Shape = "sphere" | "cube" | "cylinder" | "torus" | "knot" | "plane";
 export type EnvName = "studio" | "softbox" | "daylight" | "sunset" | "overcast";
@@ -37,13 +38,15 @@ export interface ViewSettings {
   backdrop: Backdrop;
   exposure: number;
   toneMapping: ToneMapping;
+  /** Множитель повторения только для объекта в предпросмотре. */
+  viewTiling: number;
   envIntensity: number;
   view: ViewMode;
 }
 const REDUCED_MOTION = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 export const DEFAULT_VIEW: ViewSettings = {
   shape: "sphere", env: "studio", resolution: 1024, autoRotate: false, stage: "checker", backdrop: "dark",
-  exposure: 0.85, toneMapping: DEFAULT_TONE_MAPPING, envIntensity: 1, view: "final", playing: !REDUCED_MOTION, sceneSparks: false,
+  exposure: 0.85, toneMapping: DEFAULT_TONE_MAPPING, viewTiling: DEFAULT_VIEW_TILING, envIntensity: 1, view: "final", playing: !REDUCED_MOTION, sceneSparks: false,
   sparkCount: SPARK_COUNT, sparkSize: 1, sparkSpeed: 1, sceneBloom: false, bloomStrength: DEFAULT_BLOOM_STRENGTH,
   sceneSmoke: false, smokeDensity: DEFAULT_SMOKE_DENSITY, smokeSpeed: DEFAULT_SMOKE_SPEED,
 };
@@ -355,11 +358,12 @@ export class Viewport {
 
   set(partial: Partial<ViewSettings>) {
     const prevRes = this.settings.resolution;
+    const prevViewTiling = this.settings.viewTiling;
     const next = { ...this.settings, ...partial };
     this.settings = {
       ...next, ...normalizeSparkSettings(next), ...normalizeSmokeSettings(next),
       sceneBloom: next.sceneBloom === true, bloomStrength: normalizeBloomStrength(next.bloomStrength), sceneSmoke: next.sceneSmoke === true,
-      toneMapping: normalizeToneMapping(next.toneMapping),
+      toneMapping: normalizeToneMapping(next.toneMapping), viewTiling: normalizeViewTiling(next.viewTiling),
     };
     if (!this.settings.sceneSmoke && this.smokeParticles) {
       this.smokeParticles.dispose();
@@ -371,6 +375,10 @@ export class Viewport {
     }
     if (partial.resolution && partial.resolution !== prevRes) this.dirty = true;
     this.applySettings();
+    // Изменение множителя не требует нового GPU-бейка; обновляем только transform текстур.
+    if (this.settings.viewTiling !== prevViewTiling && this.doc && this.baker.maps) {
+      applyMaterial(this.material, this.doc, this.baker.maps, previewRepeat(REPEAT[this.settings.shape], this.settings.viewTiling));
+    }
   }
 
   setDoc(doc: MaterialDoc) {
@@ -418,7 +426,7 @@ export class Viewport {
     this.animated = isAnimated(this.doc);
     const maps = this.baker.bake(this.doc, this.animated ? this.animTime : 0);
     if (maps) {
-      const rep = REPEAT[this.settings.shape];
+      const rep = previewRepeat(REPEAT[this.settings.shape], this.settings.viewTiling);
       applyMaterial(this.material, this.doc, maps, rep);
       this.mesh.castShadow = this.doc.phys.transmission <= 0;
     }

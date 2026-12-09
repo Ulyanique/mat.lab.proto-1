@@ -5,6 +5,7 @@ import { MAX_SPARK_COUNT, SPARK_SIZE_RANGE, SPARK_SPEED_RANGE } from "@/viewport
 import { BLOOM_STRENGTH_RANGE } from "@/viewport/sceneBloom";
 import { SMOKE_DENSITY_RANGE, SMOKE_SPEED_RANGE } from "@/viewport/smokeParticles";
 import type { ToneMapping } from "@/viewport/toneMapping";
+import { VIEW_TILING_RANGE } from "@/viewport/viewTiling";
 import { exportProgressText, type ExportProgress } from "@/app/exportProgress";
 import { ColorField, NumberField } from "./controls";
 
@@ -136,6 +137,10 @@ export function Inspector({
         <Row label="Разрешение">
           <Seg<number> value={settings.resolution} options={[[512, "512"], [1024, "1K"], [2048, "2K"]]} onChange={(v) => onSettings({ resolution: v })} />
         </Row>
+        <Row label="Повтор вида">
+          <NumberField label="Повтор текстуры в виде" value={settings.viewTiling} min={VIEW_TILING_RANGE[0]} max={VIEW_TILING_RANGE[1]} step={0.25} onChange={(v) => onSettings({ viewTiling: v })} />
+        </Row>
+        <p className="text-[10px] text-[#8a8a92]">Множитель тайлинга материала только для объекта; карты и JSON не меняются.</p>
         <Row label="Тонмаппинг">
           <select aria-label="Тонмаппинг" value={settings.toneMapping} onChange={(e) => onSettings({ toneMapping: e.target.value as ToneMapping })}>
             <option value="aces">ACES</option>
