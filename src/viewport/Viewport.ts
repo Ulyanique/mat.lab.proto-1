@@ -409,7 +409,7 @@ export class Viewport {
       case "transmission": tex = m.transmission; mode = 2; break;
       case "node":
         if (this.previewTarget) {
-          tex = this.baker.previewNode(this.doc, this.previewTarget.node, this.previewTarget.out);
+          tex = this.baker.previewNode(this.doc, this.previewTarget.node, this.previewTarget.out, this.animTime);
           mode = this.previewTarget.kind === "color" ? 0 : 1;
         }
         break;
@@ -456,6 +456,8 @@ export class Viewport {
       if (this.animated && this.doc) {
         this.animTime += delta;
         this.baker.bake(this.doc, this.animTime);
+        // Обновляем только зависимое от времени превью; статичная ветка не требует прохода.
+        if (this.settings.view === "node" && this.previewTarget) this.baker.advancePreview(this.animTime);
       }
       if (sparkMoving) {
         this.sparkTime += delta * this.settings.sparkSpeed;

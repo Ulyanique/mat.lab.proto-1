@@ -25,6 +25,8 @@ export async function testConcurrentExport() {
   try {
     baker.setResolution(128);
     baker.bake(doc, 0.25);
+    const preview = baker.previewNode(doc, "time", "t", 0.25);
+    if (!preview || !baker.previewAnimated) throw new Error("анимированное превью не подготовлено");
     const initialMaps = baker.maps;
     const initialRevision = baker.revision;
     renderer.setRenderTarget(marker);
@@ -47,6 +49,7 @@ export async function testConcurrentExport() {
       frames++;
       if (frames === 2) baker.setResolution(64);
       baker.bake(doc, frames * 0.17);
+      baker.advancePreview(frames * 0.17);
     }, 8);
     const progressA = [], progressB = [];
     const a = baker.exportMaps(doc, 64, (p) => progressA.push(p));

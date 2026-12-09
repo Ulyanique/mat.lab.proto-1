@@ -17,7 +17,8 @@
  * для изолированного экспорта: npm run test:anim -- --export-live;
  * для тонмаппинга: npm run test:anim -- --tone-mapping;
  * для повтора вида: npm run test:anim -- --view-tiling;
- * для проверки импорта: npm run test:anim -- --import-review
+ * для проверки импорта: npm run test:anim -- --import-review;
+ * для времени предпросмотра нод: npm run test:anim -- --node-preview
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -40,6 +41,7 @@ const exportLive = process.argv.includes("--export-live");
 const toneMapping = process.argv.includes("--tone-mapping");
 const viewTiling = process.argv.includes("--view-tiling");
 const importReview = process.argv.includes("--import-review");
+const nodePreview = process.argv.includes("--node-preview");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -255,6 +257,60 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (nodePreview) {
+    await pick(page, "лав", "Лава", 500);
+    const selectNode = async (label) => {
+      const found = await page.evaluate((name) => {
+        const button = [...document.querySelectorAll('button[title="Просмотр ноды (карта в режиме «Нода»)"]')]
+          .find((b) => b.closest("div.relative")?.querySelector("span")?.textContent === name);
+        if (!button) return false;
+        button.click();
+        return true;
+      }, label);
+      if (!found) fail(`нода «${label}» не найдена`);
+      await sleep(400);
+    };
+    const frame = async () => dataUrlBuf(await shot(page));
+    const equal = (a, b) => Buffer.compare(a, b) === 0;
+    const playBriefly = async () => {
+      await clickGroup(page, "Анимация", "▶");
+      await sleep(150);
+      await clickGroup(page, "Анимация", "Пауза");
+      await sleep(400);
+    };
+    await selectNode("Время");
+    const initial = await frame();
+    await clickSeg(page, "Итог");
+    await sleep(300);
+    await playBriefly();
+    await clickSeg(page, "Нода");
+    await sleep(400);
+    const afterFinal = await frame();
+    if (equal(initial, afterFinal)) fail("при входе в режим ноды не учтено прошедшее время материала");
+    await playBriefly();
+    const afterNodePlay = await frame();
+    if (equal(afterFinal, afterNodePlay)) fail("превью анимированной ноды не обновляется при воспроизведении");
+    await sleep(400);
+    if (!equal(afterNodePlay, await frame())) fail("превью ноды меняется на паузе");
+    await clickSeg(page, "Итог");
+    await sleep(250);
+    await clickSeg(page, "Нода");
+    await sleep(400);
+    if (!equal(afterNodePlay, await frame())) fail("время превью не совпадает со временем материала после смены режима");
+    await selectNode("Искажение (warp)");
+    const staticA = await frame();
+    await playBriefly();
+    if (!equal(staticA, await frame())) fail("статичная ветка изменилась при воспроизведении материала");
+    await selectNode("Время");
+    if (equal(afterNodePlay, await frame())) fail("переключение ноды не учло прошедшее время");
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close();
+    vite.kill("SIGTERM");
+    console.log("✓ node-preview: общее время, переключение нод и режимов, движение и пауза");
+    process.exit(0);
+  }
 
   if (importReview) {
     const file = path.join(artifacts, "import-review-fixture.json");

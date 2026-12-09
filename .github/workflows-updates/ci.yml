@@ -60,6 +60,7 @@ jobs:
       - run: npm run test:anim -- --tone-mapping
       - run: npm run test:anim -- --view-tiling
       - run: npm run test:anim -- --import-review
+      - run: npm run test:anim -- --node-preview
       - name: Upload screenshot
         if: always()
         uses: actions/upload-artifact@v4

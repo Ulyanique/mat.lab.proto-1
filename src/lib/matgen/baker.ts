@@ -122,6 +122,8 @@ export class MaterialBaker {
   maps: BakedMaps | null = null;
   error: string | null = null;
   revision = 0;
+  /** Есть ли time в последней успешно скомпилированной ветке превью ноды. */
+  previewAnimated = false;
 
   private scene = new THREE.Scene();
   private cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -262,9 +264,10 @@ export class MaterialBaker {
     return this.maps;
   }
 
-  /** Превью произвольной ноды (512²). */
-  previewNode(doc: MaterialDoc, nodeId: string, out: string): THREE.Texture | null {
+  /** Превью ноды (512²), time совпадает с моментом бейка материала. */
+  previewNode(doc: MaterialDoc, nodeId: string, out: string, time = 0): THREE.Texture | null {
     const cr = compile(doc, { preview: { node: nodeId, out } });
+    this.previewAnimated = !cr.error && !!cr.fragment && cr.animated;
     if (cr.error || !cr.fragment) return null;
     const r = this.renderer;
     const prevRT = r.getRenderTarget();
@@ -289,12 +292,29 @@ export class MaterialBaker {
         if (cr.animated) this.prevMat.uniforms.uTime = { value: 0 };
       }
       applyUniforms(this.prevMat.uniforms, this.prevSpecs, doc, size);
+      if (cr.animated) this.prevMat.uniforms.uTime.value = time;
       this.draw(this.prevMat, this.prevRT);
     } finally {
       r.setRenderTarget(prevRT);
       r.debug.onShaderError = prevShaderError;
     }
     return this.prevRT.texture;
+  }
+
+  /** Перерисовать уже подготовленную анимированную ветку, без повторной компиляции графа. */
+  advancePreview(time: number): void {
+    if (!this.previewAnimated || !this.prevMat || !this.prevRT) return;
+    const r = this.renderer;
+    const prevRT = r.getRenderTarget();
+    const prevShaderError = r.debug.onShaderError;
+    r.debug.onShaderError = this.onShaderError;
+    try {
+      this.prevMat.uniforms.uTime.value = time;
+      this.draw(this.prevMat, this.prevRT);
+    } finally {
+      r.setRenderTarget(prevRT);
+      r.debug.onShaderError = prevShaderError;
+    }
   }
 
   /** Изолированный снимок карт при t=0: не изменяет живые RT или разрешение предпросмотра. */
