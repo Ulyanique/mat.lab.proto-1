@@ -4,6 +4,7 @@ import type { Backdrop, EnvName, Stage, ViewSettings } from "@/viewport/Viewport
 import { MAX_SPARK_COUNT, SPARK_SIZE_RANGE, SPARK_SPEED_RANGE } from "@/viewport/sparkParticles";
 import { BLOOM_STRENGTH_RANGE } from "@/viewport/sceneBloom";
 import { SMOKE_DENSITY_RANGE, SMOKE_SPEED_RANGE } from "@/viewport/smokeParticles";
+import type { ToneMapping } from "@/viewport/toneMapping";
 import { exportProgressText, type ExportProgress } from "@/app/exportProgress";
 import { ColorField, NumberField } from "./controls";
 
@@ -135,9 +136,18 @@ export function Inspector({
         <Row label="Разрешение">
           <Seg<number> value={settings.resolution} options={[[512, "512"], [1024, "1K"], [2048, "2K"]]} onChange={(v) => onSettings({ resolution: v })} />
         </Row>
-        <Row label="Экспозиция">
-          <NumberField value={settings.exposure} min={0.2} max={4} step={0.01} onChange={(v) => onSettings({ exposure: v })} />
+        <Row label="Тонмаппинг">
+          <select aria-label="Тонмаппинг" value={settings.toneMapping} onChange={(e) => onSettings({ toneMapping: e.target.value as ToneMapping })}>
+            <option value="aces">ACES</option>
+            <option value="agx">AgX</option>
+            <option value="neutral">Neutral</option>
+            <option value="none">Без тонмаппинга</option>
+          </select>
         </Row>
+        <Row label="Экспозиция">
+          <NumberField label="Экспозиция" value={settings.exposure} min={0.2} max={4} step={0.01} onChange={(v) => onSettings({ exposure: v })} />
+        </Row>
+        {settings.toneMapping === "none" && <p className="text-[10px] text-[#8a8a92]">Без тонмаппинга экспозиция не применяется; яркие области могут обрезаться.</p>}
         <Row label="Свет окруж.">
           <NumberField value={settings.envIntensity} min={0} max={4} step={0.01} onChange={(v) => onSettings({ envIntensity: v })} />
         </Row>

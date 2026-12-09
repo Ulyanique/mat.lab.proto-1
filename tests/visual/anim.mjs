@@ -14,7 +14,8 @@
  * для углей и сравнения t=0 со старым пресетом: npm run test:anim -- --embers;
  * для ореола: npm run test:anim -- --bloom;
  * для дыма сцены: npm run test:anim -- --scene-smoke;
- * для изолированного экспорта: npm run test:anim -- --export-live
+ * для изолированного экспорта: npm run test:anim -- --export-live;
+ * для тонмаппинга: npm run test:anim -- --tone-mapping
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -34,6 +35,7 @@ const embers = process.argv.includes("--embers");
 const bloom = process.argv.includes("--bloom");
 const sceneSmoke = process.argv.includes("--scene-smoke");
 const exportLive = process.argv.includes("--export-live");
+const toneMapping = process.argv.includes("--tone-mapping");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -211,10 +213,10 @@ try {
   const page = await browser.newPage();
   page.setDefaultTimeout(15_000);
   // малое разрешение бейка: под SwiftShader перебейк на кадр должен быть дешёвым
-  const staticEmbers = embers || bloom || sceneSmoke ? JSON.parse(await readFile(path.join(root, "tests/visual/fixtures/embers-static.json"), "utf8")) : null;
+  const staticEmbers = embers || bloom || sceneSmoke || toneMapping ? JSON.parse(await readFile(path.join(root, "tests/visual/fixtures/embers-static.json"), "utf8")) : null;
   await page.evaluateOnNewDocument((sceneTest, oldDoc, captureDownload) => {
     try {
-      localStorage.setItem("procmat.view.v1", JSON.stringify(sceneTest || oldDoc ? { resolution: 256, playing: false, sceneSparks: false, sceneBloom: false, sceneSmoke: false } : { resolution: 256 }));
+      localStorage.setItem("procmat.view.v1", JSON.stringify(sceneTest || oldDoc ? { resolution: 256, playing: false, sceneSparks: false, sceneBloom: false, sceneSmoke: false } : { resolution: 256, playing: false }));
       if (oldDoc) localStorage.setItem("procmat.doc.v1", JSON.stringify(oldDoc));
       if (captureDownload) {
         const original = URL.createObjectURL.bind(URL);
@@ -226,7 +228,7 @@ try {
     } catch {
       /* приватный режим и т.п. */
     }
-  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive);
+  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive || toneMapping);
   const errors = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
@@ -249,6 +251,106 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (toneMapping) {
+    const select = 'select[aria-label="Тонмаппинг"]';
+    await page.waitForSelector(select);
+    if (await page.$eval(select, (el) => el.value) !== "aces") fail("старые настройки не используют ACES");
+    const off = dataUrlBuf(await shot(page));
+    const exportButton = "Карты PNG (zip)";
+    const selected = await page.evaluate((label) => {
+      const button = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+      const options = button?.parentElement?.parentElement?.querySelectorAll("button");
+      const size = [...(options ?? [])].find((b) => b.textContent.trim() === "512");
+      if (!size) return false;
+      size.click(); return true;
+    }, exportButton);
+    if (!selected) fail("не найден размер экспорта 512");
+    await sleep(300);
+    await page.evaluate(() => { window.__lastDownloadBlob = null; });
+    await clickSeg(page, exportButton);
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 60_000 });
+    await page.evaluate(() => { window.__zipBefore = window.__lastDownloadBlob; window.__lastDownloadBlob = null; });
+    const frames = new Map([["aces", off]]);
+    for (const mode of ["agx", "neutral", "none"]) {
+      await page.select(select, mode);
+      await sleep(500);
+      const image = dataUrlBuf(await shot(page));
+      assertNotEmpty(image, `тонмаппинг ${mode}`);
+      for (const [other, prior] of frames) if (Buffer.compare(image, prior) === 0) fail(`режимы ${mode} и ${other} совпадают`);
+      frames.set(mode, image);
+      await writeFile(path.join(artifacts, `tone-${mode}.png`), image);
+    }
+    const hint = await page.evaluate(() => document.body.innerText.includes("Без тонмаппинга экспозиция не применяется"));
+    if (!hint) fail("нет предупреждения об экспозиции при выключенном тонмаппинге");
+    await setNumber(page, "Экспозиция", 1.5);
+    if (Buffer.compare(frames.get("none"), dataUrlBuf(await shot(page))) !== 0) fail("экспозиция меняет режим без тонмаппинга");
+    await setNumber(page, "Экспозиция", 0.85);
+    await page.select(select, "agx");
+    await sleep(300);
+    await setNumber(page, "Экспозиция", 1.5);
+    if (Buffer.compare(frames.get("agx"), dataUrlBuf(await shot(page))) === 0) fail("экспозиция не меняет вид AgX");
+    await setNumber(page, "Экспозиция", 0.85);
+    await page.evaluate(() => { window.__lastDownloadBlob = null; });
+    await clickSeg(page, "Рендер PNG");
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 15_000 });
+    const rendered = Buffer.from(await page.evaluate(async () => Array.from(new Uint8Array(await window.__lastDownloadBlob.arrayBuffer()))));
+    if (Buffer.compare(frames.get("agx"), rendered) !== 0) fail("PNG не совпадает с предпросмотром AgX");
+    await page.evaluate(() => { window.__lastDownloadBlob = null; });
+    await clickSeg(page, exportButton);
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 60_000 });
+    const differences = await race(page.evaluate(async () => {
+      const { compareZips } = await import("/tests/visual/compare-zips.mjs");
+      return compareZips(window.__zipBefore, window.__lastDownloadBlob);
+    }), 30_000, "сравнение экспортов");
+    if (differences.length) fail(`тонмаппинг изменил экспорт карт: ${differences.join(", ")}`);
+    await clickSeg(page, "Цвет");
+    await sleep(300);
+    const debug = dataUrlBuf(await shot(page));
+    await page.select(select, "neutral");
+    await sleep(300);
+    if (Buffer.compare(debug, dataUrlBuf(await shot(page))) !== 0) fail("тонмаппинг изменил просмотр карты");
+    await clickSeg(page, "Итог");
+    await clickGroup(page, "Ореол", "Вкл");
+    await sleep(500);
+    const neutralBloom = dataUrlBuf(await shot(page));
+    await page.select(select, "agx");
+    await sleep(500);
+    const agxBloom = dataUrlBuf(await shot(page));
+    if (Buffer.compare(neutralBloom, agxBloom) === 0) fail("тонмаппинг не меняет рендер с ореолом");
+    await page.evaluate(() => { window.__lastDownloadBlob = null; });
+    await clickSeg(page, "Рендер PNG");
+    await page.waitForFunction(() => !!window.__lastDownloadBlob, { timeout: 15_000 });
+    const bloomPng = Buffer.from(await page.evaluate(async () => Array.from(new Uint8Array(await window.__lastDownloadBlob.arrayBuffer()))));
+    if (Buffer.compare(agxBloom, bloomPng) !== 0) fail("PNG с ореолом не совпадает с предпросмотром AgX");
+    await page.select(select, "none");
+    await sleep(300);
+    const noToneBloom = dataUrlBuf(await shot(page));
+    await setNumber(page, "Экспозиция", 1.5);
+    if (Buffer.compare(noToneBloom, dataUrlBuf(await shot(page))) !== 0) fail("экспозиция меняет режим без тонмаппинга с ореолом");
+    await setNumber(page, "Экспозиция", 0.85);
+    await page.select(select, "agx");
+    await sleep(300);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("procmat.view.v1") || "{}"));
+    if (saved.toneMapping !== "agx") fail("тонмаппинг не сохранился в настройках вида");
+    const persisted = await browser.newPage();
+    await persisted.goto(URL_, { waitUntil: "networkidle0", timeout: 60_000 });
+    await persisted.waitForSelector(select);
+    if (await persisted.$eval(select, (el) => el.value) !== "agx") fail("сохранённый тонмаппинг не восстановился");
+    await persisted.close();
+    const corrupt = await browser.newPage();
+    await corrupt.evaluateOnNewDocument(() => localStorage.setItem("procmat.view.v1", JSON.stringify({ resolution: 256, playing: false, toneMapping: "invalid" })));
+    await corrupt.goto(URL_, { waitUntil: "networkidle0", timeout: 60_000 });
+    await corrupt.waitForSelector(select);
+    if (await corrupt.$eval(select, (el) => el.value) !== "aces") fail("повреждённый тонмаппинг не нормализован");
+    await corrupt.close();
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close();
+    vite.kill("SIGTERM");
+    console.log("✓ tone-mapping: 4 режима, экспозиция, ореол, PNG, карты и сохранение настроек");
+    process.exit(0);
+  }
 
   if (exportLive) {
     const result = await race(page.evaluate(async () => {
@@ -561,7 +663,7 @@ try {
     if (Buffer.compare(pausedA, pausedB) !== 0) fail("искры сцены движутся на паузе");
     log("частицы: пауза проверена, запускаем");
     await clickGroup(page, "Анимация", "▶");
-    await sleep(350);
+    await sleep(180);
     await clickGroup(page, "Анимация", "Пауза");
     log("частицы: снова на паузе");
     await sleep(300);
@@ -645,7 +747,7 @@ try {
   }
   log(`кадр A: ${shotA.length} байт`);
   await race(clickSeg(page, "▶"), 10_000, "клик «▶»");
-  await sleep(300);
+  await sleep(150);
   await race(clickSeg(page, "Пауза"), 10_000, "клик «Пауза» (2)");
   await sleep(300);
   const shotB = dataUrlBuf(await shot(page));

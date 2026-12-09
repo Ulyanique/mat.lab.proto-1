@@ -6,6 +6,7 @@ import { MaterialBaker, applyMaterial, isAnimated, type MapExportProgressCallbac
 import { normalizeSparkSettings, SparkParticles, SPARK_COUNT } from "./sparkParticles";
 import { DEFAULT_BLOOM_STRENGTH, normalizeBloomStrength, SceneBloom } from "./sceneBloom";
 import { DEFAULT_SMOKE_DENSITY, DEFAULT_SMOKE_SPEED, normalizeSmokeSettings, SmokeParticles } from "./smokeParticles";
+import { DEFAULT_TONE_MAPPING, normalizeToneMapping, threeToneMapping, type ToneMapping } from "./toneMapping";
 
 export type Shape = "sphere" | "cube" | "cylinder" | "torus" | "knot" | "plane";
 export type EnvName = "studio" | "softbox" | "daylight" | "sunset" | "overcast";
@@ -35,13 +36,14 @@ export interface ViewSettings {
   stage: Stage;
   backdrop: Backdrop;
   exposure: number;
+  toneMapping: ToneMapping;
   envIntensity: number;
   view: ViewMode;
 }
 const REDUCED_MOTION = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 export const DEFAULT_VIEW: ViewSettings = {
   shape: "sphere", env: "studio", resolution: 1024, autoRotate: false, stage: "checker", backdrop: "dark",
-  exposure: 0.85, envIntensity: 1, view: "final", playing: !REDUCED_MOTION, sceneSparks: false,
+  exposure: 0.85, toneMapping: DEFAULT_TONE_MAPPING, envIntensity: 1, view: "final", playing: !REDUCED_MOTION, sceneSparks: false,
   sparkCount: SPARK_COUNT, sparkSize: 1, sparkSpeed: 1, sceneBloom: false, bloomStrength: DEFAULT_BLOOM_STRENGTH,
   sceneSmoke: false, smokeDensity: DEFAULT_SMOKE_DENSITY, smokeSpeed: DEFAULT_SMOKE_SPEED,
 };
@@ -196,7 +198,7 @@ export class Viewport {
     this.container = container;
     const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
     r.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.toneMapping = threeToneMapping(DEFAULT_TONE_MAPPING);
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFShadowMap;
     r.domElement.style.cssText = "width:100%;height:100%;display:block;outline:none";
@@ -313,6 +315,7 @@ export class Viewport {
     this.light.position.set(...ld.dir);
     this.light.color.set(ld.color);
     this.light.intensity = ld.intensity * Math.min(1.5, Math.max(0.2, s.envIntensity));
+    this.renderer.toneMapping = threeToneMapping(s.toneMapping);
     this.renderer.toneMappingExposure = s.exposure;
     this.baker.setResolution(s.resolution);
     const bgCol = s.backdrop === "gray" ? 0x3a3a3d : 0x0e0e10;
@@ -356,6 +359,7 @@ export class Viewport {
     this.settings = {
       ...next, ...normalizeSparkSettings(next), ...normalizeSmokeSettings(next),
       sceneBloom: next.sceneBloom === true, bloomStrength: normalizeBloomStrength(next.bloomStrength), sceneSmoke: next.sceneSmoke === true,
+      toneMapping: normalizeToneMapping(next.toneMapping),
     };
     if (!this.settings.sceneSmoke && this.smokeParticles) {
       this.smokeParticles.dispose();

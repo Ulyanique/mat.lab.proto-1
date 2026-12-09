@@ -5,6 +5,7 @@ import { DEFAULT_VIEW, type BakeInfo, type Viewport, type ViewSettings } from "@
 import { normalizeSparkSettings } from "@/viewport/sparkParticles";
 import { normalizeBloomStrength } from "@/viewport/sceneBloom";
 import { normalizeSmokeSettings } from "@/viewport/smokeParticles";
+import { normalizeToneMapping } from "@/viewport/toneMapping";
 import { createHistory } from "@/app/history";
 import { loadJSON, saveJSON } from "@/app/persist";
 import { download, slug } from "@/app/filename";
@@ -47,7 +48,7 @@ export default function App() {
     return {
       ...saved, ...normalizeSparkSettings(saved), ...normalizeSmokeSettings(saved),
       sceneBloom: saved.sceneBloom === true, bloomStrength: normalizeBloomStrength(saved.bloomStrength),
-      sceneSmoke: saved.sceneSmoke === true, view: "final",
+      sceneSmoke: saved.sceneSmoke === true, toneMapping: normalizeToneMapping(saved.toneMapping), view: "final",
     };
   });
   const [user, setUser] = useState<MaterialDoc[]>(() => {
