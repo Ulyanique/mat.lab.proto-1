@@ -19,6 +19,16 @@ function clamp(v: number, min?: number, max?: number): number {
 
 const copyRamp = (r: RampStop[]): RampStop[] => r.map((s) => ({ ...s }));
 
+function sameParam(raw: unknown, normalized: ParamValue): boolean {
+  if (!Array.isArray(normalized)) return Object.is(raw, normalized);
+  return Array.isArray(raw) && raw.length === normalized.length && normalized.every((stop, i) => {
+    const original = raw[i] as { pos?: unknown; color?: unknown } | null;
+    return !!original && typeof original === "object" && original.pos === stop.pos && original.color === stop.color;
+  });
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
 /** Привести id к виду, безопасному для GLSL-идентификаторов (см. sid() в compiler.ts). */
 export function sanitizeId(raw: string): string {
   return raw.replace(ID_BAD, "_") || "node";
@@ -142,19 +152,59 @@ export function findCycle(nodes: NodeInstance[]): string[] | null {
  * ровно одна нода output, валидный phys, отсутствие циклов.
  * Бросает Error с понятным сообщением при невалидной структуре или цикле.
  */
-export function normalizeDoc(raw: unknown): MaterialDoc {
+export interface NormalizeReport {
+  doc: MaterialDoc;
+  /** Показаны первые MAX_IMPORT_WARNINGS; warningCount содержит общее число. */
+  warnings: string[];
+  warningCount: number;
+}
+
+export const MAX_IMPORT_WARNINGS = 100;
+
+/** Полный счётчик и ограниченный список фактических исправлений импорта. */
+export function normalizeDocWithReport(raw: unknown): NormalizeReport {
+  const warnings: string[] = [];
+  let warningCount = 0;
+  const doc = normalizeDoc(raw, (message) => {
+    warningCount++;
+    if (warnings.length < MAX_IMPORT_WARNINGS) warnings.push(message);
+  });
+  return { doc, warnings, warningCount };
+}
+
+export function normalizeDoc(raw: unknown, warn?: (message: string) => void): MaterialDoc {
   const r = raw as Partial<MaterialDoc> | null;
   if (!r || typeof r !== "object" || !Array.isArray(r.nodes)) throw new Error("Некорректный формат материала");
+  if (r.schema !== undefined && r.schema !== SCHEMA) warn?.(`Неизвестная схема «${String(r.schema)}» заменена на ${SCHEMA}; совместимость не гарантирована.`);
+  for (const key of Object.keys(r)) {
+    if (!["schema", "id", "name", "category", "tags", "phys", "nodes", "vary"].includes(key)) warn?.(`Неизвестное поле материала «${key}» будет проигнорировано.`);
+  }
 
   // 1. Отбор нод: известный тип, уникальные id
   const picked: NodeInstance[] = [];
   const ids = new Set<string>();
-  for (const n of r.nodes as (NodeInstance | null | undefined)[]) {
-    if (!n || typeof n !== "object" || typeof n.id !== "string" || !NODE_DEFS[n.type] || ids.has(n.id)) continue;
+  for (const [index, n] of (r.nodes as (NodeInstance | null | undefined)[]).entries()) {
+    if (!n || typeof n !== "object" || typeof n.id !== "string") {
+      warn?.(`Нода #${index + 1}: отсутствует корректный id; нода удалена.`);
+      continue;
+    }
+    if (typeof n.type !== "string" || !Object.prototype.hasOwnProperty.call(NODE_DEFS, n.type)) {
+      warn?.(`Нода «${n.id}»: неизвестный тип «${String(n.type)}»; нода удалена.`);
+      continue;
+    }
+    if (ids.has(n.id)) {
+      warn?.(`Нода «${n.id}»: дубликат id; нода удалена.`);
+      continue;
+    }
     ids.add(n.id);
     picked.push(n);
   }
-  if (!picked.some((n) => n.type === "output")) picked.push({ id: "out", type: "output", params: {}, inputs: {} });
+  if (!picked.some((n) => n.type === "output")) {
+    let id = "out", suffix = 2;
+    while (ids.has(id)) id = `out_${suffix++}`;
+    picked.push({ id, type: "output", params: {}, inputs: {} });
+    warn?.(`Отсутствует output; добавлена пустая выходная нода «${id}».`);
+  }
 
   // 2. Санитизация id (GLSL-безопасные) + разрешение коллизий
   const rename = new Map<string, string>();
@@ -167,7 +217,10 @@ export function normalizeDoc(raw: unknown): MaterialDoc {
       id = `${id}_${i}`;
     }
     used.add(id);
-    if (id !== n.id) rename.set(n.id, id);
+    if (id !== n.id) {
+      rename.set(n.id, id);
+      warn?.(`Нода «${n.id}»: id изменён на «${id}».`);
+    }
   }
   const mapId = (id: string) => rename.get(id) ?? id;
 
@@ -176,7 +229,10 @@ export function normalizeDoc(raw: unknown): MaterialDoc {
   const pairs: { src: NodeInstance; dst: NodeInstance }[] = [];
   for (const src of picked) {
     if (src.type === "output") {
-      if (seenOut) continue;
+      if (seenOut) {
+        warn?.(`Нода «${src.id}»: лишний output удалён.`);
+        continue;
+      }
       seenOut = true;
     }
     const dst: NodeInstance = { id: mapId(src.id), type: src.type, x: src.x, y: src.y, params: {}, inputs: {} };
@@ -189,21 +245,50 @@ export function normalizeDoc(raw: unknown): MaterialDoc {
   for (const dst of nodes) {
     const { src } = byNewId.get(dst.id)!;
     const def = NODE_DEFS[dst.type];
-    const rawParams = (src.params ?? {}) as Record<string, unknown>;
-    for (const pd of def.params) dst.params[pd.name] = coerceParam(pd, rawParams[pd.name]);
-    const rawInputs = (src.inputs ?? {}) as Record<string, unknown>;
+    const extra = src as unknown as Record<string, unknown>;
+    for (const key of Object.keys(extra)) {
+      if (!["id", "type", "x", "y", "params", "inputs"].includes(key)) warn?.(`Нода «${src.id}»: поле «${key}» не поддерживается этим форматом и будет проигнорировано.`);
+    }
+    const rawParams = isRecord(src.params) ? src.params : {};
+    if (src.params !== undefined && !isRecord(src.params)) warn?.(`Нода «${src.id}»: параметры имеют неверный формат и заменены значениями по умолчанию.`);
+    for (const key of Object.keys(rawParams)) {
+      if (!def.params.some((p) => p.name === key)) warn?.(`Нода «${src.id}»: неизвестный параметр «${key}» удалён.`);
+    }
+    for (const pd of def.params) {
+      dst.params[pd.name] = coerceParam(pd, rawParams[pd.name]);
+      if (Object.prototype.hasOwnProperty.call(rawParams, pd.name) && !sameParam(rawParams[pd.name], dst.params[pd.name])) {
+        warn?.(`Нода «${src.id}»: параметр «${pd.name}» приведён к допустимому значению.`);
+      }
+    }
+    const rawInputs = isRecord(src.inputs) ? src.inputs : {};
+    if (src.inputs !== undefined && !isRecord(src.inputs)) warn?.(`Нода «${src.id}»: входы имеют неверный формат и удалены.`);
+    for (const key of Object.keys(rawInputs)) {
+      if (!def.inputs.some((input) => input.name === key)) warn?.(`Нода «${src.id}»: неизвестный вход «${key}» удалён.`);
+    }
     for (const inp of def.inputs) {
       const v = coerceInput(rawInputs[inp.name]);
-      if (v === undefined) continue;
+      if (v === undefined) {
+        if (Object.prototype.hasOwnProperty.call(rawInputs, inp.name)) warn?.(`Нода «${src.id}», вход «${inp.name}»: некорректное значение удалено.`);
+        continue;
+      }
       if (typeof v === "object") {
         const target = nodes.find((x) => x.id === mapId(v.node));
-        if (!target) continue; // висячая ссылка
+        if (!target) {
+          warn?.(`Нода «${src.id}», вход «${inp.name}»: ссылка на отсутствующую ноду «${v.node}» удалена.`);
+          continue;
+        }
         const sd = NODE_DEFS[target.type];
         let out = v.out;
-        if (out && !sd.outputs.some((o) => o.name === out)) out = undefined;
+        if (out && !sd.outputs.some((o) => o.name === out)) {
+          warn?.(`Нода «${src.id}», вход «${inp.name}»: неизвестный выход «${out}» заменён выходом по умолчанию.`);
+          out = undefined;
+        }
         const outName = out ?? sd.outputs[0]?.name;
         const outKind = sd.outputs.find((o) => o.name === outName)?.kind;
-        if (!outKind || !kindCompatible(outKind, inp.kind)) continue; // uv ↔ не-uv
+        if (!outKind || !kindCompatible(outKind, inp.kind)) {
+          warn?.(`Нода «${src.id}», вход «${inp.name}»: несовместимая связь удалена.`);
+          continue;
+        }
         dst.inputs[inp.name] = out ? { node: target.id, out } : { node: target.id };
       } else {
         dst.inputs[inp.name] = v;
@@ -212,15 +297,34 @@ export function normalizeDoc(raw: unknown): MaterialDoc {
   }
 
   // 5. Физические параметры: только известные ключи, коэрция типов и диапазонов
-  const rawPhys = (r.phys ?? {}) as Record<string, unknown>;
+  const rawPhys: Record<string, unknown> = isRecord(r.phys) ? r.phys : {};
+  if (r.phys !== undefined && !isRecord(r.phys)) warn?.("Физические параметры имеют неверный формат и заменены значениями по умолчанию.");
+  for (const key of Object.keys(rawPhys)) {
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_PHYS, key)) warn?.(`Неизвестный физический параметр «${key}» удалён.`);
+  }
   const phys = {} as PhysicalSettings;
   const physMut = phys as unknown as Record<string, unknown>;
-  for (const key of Object.keys(DEFAULT_PHYS) as (keyof PhysicalSettings)[]) physMut[key] = physValue(key, rawPhys[key]);
+  for (const key of Object.keys(DEFAULT_PHYS) as (keyof PhysicalSettings)[]) {
+    physMut[key] = physValue(key, rawPhys[key]);
+    if (Object.prototype.hasOwnProperty.call(rawPhys, key) && !Object.is(rawPhys[key], physMut[key])) warn?.(`Физический параметр «${key}» приведён к допустимому значению.`);
+  }
 
   // 6. Циклы — грубая ошибка импорта, а не падение шейдера
   const cycle = findCycle(nodes);
   if (cycle) throw new Error(`Цикл в графе: ${cycle.join(" → ")}`);
 
+  if (r.id !== undefined && (typeof r.id !== "string" || !r.id || sanitizeId(r.id) !== r.id)) warn?.("Идентификатор материала приведён к безопасному виду.");
+  if (r.name !== undefined && (typeof r.name !== "string" || !r.name)) warn?.("Некорректное имя материала заменено значением по умолчанию.");
+  if (r.category !== undefined && (typeof r.category !== "string" || !r.category)) warn?.("Некорректная категория заменена значением по умолчанию.");
+  if (r.tags !== undefined && (!Array.isArray(r.tags) || r.tags.some((t) => typeof t !== "string"))) warn?.("Некорректные теги материала удалены.");
+  if (r.vary !== undefined) {
+    if (!isRecord(r.vary)) warn?.("Диапазоны вариации имеют неверный формат и удалены.");
+    else for (const [key, value] of Object.entries(r.vary)) {
+      if (!Array.isArray(value) || value.length !== 2 || !((isFiniteNum(value[0]) && isFiniteNum(value[1])) || (isHex(value[0]) && isHex(value[1])))) {
+        warn?.(`Некорректный диапазон вариации «${key}» удалён.`);
+      }
+    }
+  }
   const doc: MaterialDoc = {
     schema: SCHEMA,
     id: typeof r.id === "string" && r.id ? sanitizeId(r.id) : "material",
@@ -232,7 +336,10 @@ export function normalizeDoc(raw: unknown): MaterialDoc {
     vary: normalizeVary(r.vary),
   };
 
-  if (nodes.some((n) => typeof n.x !== "number" || typeof n.y !== "number")) autoLayout(doc);
+  if (nodes.some((n) => typeof n.x !== "number" || typeof n.y !== "number")) {
+    if (nodes.some((n) => (n.x !== undefined && typeof n.x !== "number") || (n.y !== undefined && typeof n.y !== "number"))) warn?.("Некорректные координаты нод: применена автоматическая раскладка.");
+    autoLayout(doc);
+  }
   return doc;
 }
 

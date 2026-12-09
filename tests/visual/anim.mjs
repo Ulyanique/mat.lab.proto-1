@@ -16,7 +16,8 @@
  * для дыма сцены: npm run test:anim -- --scene-smoke;
  * для изолированного экспорта: npm run test:anim -- --export-live;
  * для тонмаппинга: npm run test:anim -- --tone-mapping;
- * для повтора вида: npm run test:anim -- --view-tiling
+ * для повтора вида: npm run test:anim -- --view-tiling;
+ * для проверки импорта: npm run test:anim -- --import-review
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -38,6 +39,7 @@ const sceneSmoke = process.argv.includes("--scene-smoke");
 const exportLive = process.argv.includes("--export-live");
 const toneMapping = process.argv.includes("--tone-mapping");
 const viewTiling = process.argv.includes("--view-tiling");
+const importReview = process.argv.includes("--import-review");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -253,6 +255,80 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (importReview) {
+    const file = path.join(artifacts, "import-review-fixture.json");
+    const upload = async (content) => {
+      await writeFile(file, JSON.stringify(content));
+      const input = await page.$('input[type="file"]');
+      if (!input) fail("поле импорта не найдено");
+      await input.uploadFile(file);
+    };
+    const storedDoc = () => page.evaluate(() => JSON.parse(localStorage.getItem("procmat.doc.v1") || "null"));
+    const storedUsers = () => page.evaluate(() => JSON.parse(localStorage.getItem("procmat.user.v1") || "[]"));
+    const waitDoc = (id) => page.waitForFunction((value) => JSON.parse(localStorage.getItem("procmat.doc.v1") || "null")?.id === value, { timeout: 15_000 }, id);
+    const waitToast = (text) => page.waitForFunction((value) => [...document.querySelectorAll('[role="status"]')].some((e) => e.textContent.includes(value)), { timeout: 15_000 }, text);
+    const original = JSON.parse(await readFile(path.join(root, "materials", "wood_oak.json"), "utf8"));
+    await upload(original);
+    await waitToast("Материал загружен");
+    await waitDoc("wood_oak");
+    if (await page.$("dialog[open]")) fail("корректный материал вызвал предупреждения");
+    const damaged = { id: "repair_test", name: "Проверка импорта", schema: "procmat/1", nodes: [
+      { id: "bad", type: "alien", params: {}, inputs: {} },
+      { id: "out", type: "output", params: {}, inputs: { color: { node: "ghost" } } },
+    ] };
+    await upload(damaged);
+    await page.waitForSelector("dialog[open]");
+    const dialogText = await page.$eval("dialog", (el) => el.innerText);
+    if (!dialogText.includes("alien") || !dialogText.includes("ghost") || !dialogText.includes("Документ ещё не изменён")) fail(`нет необходимых предупреждений: ${dialogText}`);
+    await race(page.screenshot({ path: path.join(artifacts, "import-review.png") }), 15_000, "снимок диалога импорта на паузе");
+    await sleep(700);
+    if ((await storedDoc()).id !== "wood_oak") fail("импорт изменил документ до подтверждения");
+    const focus = await page.evaluate(() => document.activeElement?.textContent.trim());
+    if (focus !== "Отмена") fail(`начальный фокус не на отмене: ${focus}`);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector("dialog[open]"));
+    if ((await storedDoc()).id !== "wood_oak") fail("отмена изменила документ");
+    await page.evaluate((value) => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: async () => JSON.stringify(value) } });
+    }, damaged);
+    await clickSeg(page, "Из буфера");
+    await page.waitForSelector("dialog[open]");
+    await clickSeg(page, "Импортировать с изменениями");
+    await waitDoc("repair_test");
+    if (await page.$("dialog[open]")) fail("диалог не закрылся после подтверждения");
+    const repaired = await storedDoc();
+    if (repaired.nodes.length !== 1 || repaired.nodes[0].inputs.color) fail("исправления не соответствуют отчёту");
+    const usersBefore = await storedUsers();
+    const cycle = { id: "cycle", nodes: [
+      { id: "a", type: "math", params: {}, inputs: { a: { node: "b" } } },
+      { id: "b", type: "math", params: {}, inputs: { a: { node: "a" } } },
+      { id: "out", type: "output", params: {}, inputs: {} },
+    ] };
+    const valid = { ...original, id: "custom_first", name: "Первый" };
+    await upload([valid, cycle]);
+    await waitToast("Материал #2: Цикл в графе");
+    await sleep(700);
+    if ((await storedDoc()).id !== "repair_test" || JSON.stringify(await storedUsers()) !== JSON.stringify(usersBefore)) fail("ошибка библиотеки применила часть импорта");
+    await upload([valid, { ...valid, name: "Второй" }]);
+    await page.waitForSelector("dialog[open]");
+    const duplicate = await page.$eval("dialog", (el) => el.innerText);
+    if (!duplicate.includes("дубликат id")) fail("не показан конфликт id в библиотеке");
+    await clickSeg(page, "Импортировать с изменениями");
+    await waitDoc("custom_first");
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("procmat.user.v1") || "[]").some((d) => d.id === "custom_first"), { timeout: 15_000 });
+    const users = await storedUsers();
+    const added = users.filter((d) => d.id === "custom_first");
+    if (added.length !== 1 || added[0].name !== "Первый") fail("импорт дубликатов создал несколько записей или сохранил не первую");
+    await sleep(500);
+    assertNotEmpty(dataUrlBuf(await shot(page)), "вид после импорта");
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close();
+    vite.kill("SIGTERM");
+    console.log("✓ import-review: корректный импорт, отчёт, отмена, подтверждение, цикл и дубликаты");
+    process.exit(0);
+  }
 
   if (viewTiling) {
     const label = "Повтор текстуры в виде";

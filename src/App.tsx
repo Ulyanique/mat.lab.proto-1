@@ -11,9 +11,11 @@ import { createHistory } from "@/app/history";
 import { loadJSON, saveJSON } from "@/app/persist";
 import { download, slug } from "@/app/filename";
 import { mapProgress, type ExportProgress } from "@/app/exportProgress";
+import { prepareImport, type PreparedImport } from "@/app/importMaterial";
 import GraphEditor from "@/ui/GraphEditor";
 import { Inspector, Library } from "@/ui/panels";
 import ViewportPanel from "@/ui/ViewportPanel";
+import ImportReview from "@/ui/ImportReview";
 
 const LS_DOC = "procmat.doc.v1";
 const LS_USER = "procmat.user.v1";
@@ -68,6 +70,7 @@ export default function App() {
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const exporting = useRef(false);
   const [toast, setToast] = useState("");
+  const [pendingImport, setPendingImport] = useState<PreparedImport | null>(null);
   const [split, setSplit] = useState(0.55);
   const vp = useRef<Viewport | null>(null);
   // RNG создалится лениво при первом действии (не в рендере — правило чистоты React)
@@ -211,21 +214,29 @@ export default function App() {
     await navigator.clipboard.writeText(JSON.stringify(docRef.current, null, 2));
     say("JSON скопирован");
   };
+  const applyImport = (prepared: PreparedImport) => {
+    if (prepared.isLibrary) {
+      const seen = new Set<string>();
+      const fresh = prepared.docs.filter((d) => {
+        if (presets.some((p) => p.id === d.id) || seen.has(d.id)) return false;
+        seen.add(d.id);
+        return true;
+      }).map((d) => ({ ...d, category: d.category || "Мои" }));
+      if (fresh.length) setUser((u) => [...fresh, ...u.filter((x) => !seen.has(x.id))]);
+      if (prepared.docs[0]) loadMaterial(prepared.docs[0]);
+      say(`Импортировано материалов: ${prepared.docs.length}`);
+    } else {
+      loadMaterial(prepared.docs[0]);
+      say("Материал загружен");
+    }
+  };
   const importText = (text: string) => {
     try {
-      const j = JSON.parse(text);
-      if (Array.isArray(j)) {
-        const docs = j.map((x) => normalizeDoc(x));
-        const fresh = docs.filter((d) => !presets.some((p) => p.id === d.id)).map((d) => ({ ...d, category: d.category || "Мои" }));
-        if (fresh.length) setUser((u) => [...fresh, ...u.filter((x) => !fresh.some((f) => f.id === x.id))]);
-        if (docs[0]) loadMaterial(docs[0]);
-        say(`Импортировано материалов: ${docs.length}`);
-      } else {
-        loadMaterial(normalizeDoc(j));
-        say("Материал загружен");
-      }
+      const prepared = prepareImport(text, new Set(presets.map((p) => p.id)), new Set(user.map((u) => u.id)));
+      if (prepared.warningCount) setPendingImport(prepared);
+      else applyImport(prepared);
     } catch (e) {
-      say("Ошибка импорта: " + (e as Error).message);
+      say("Ошибка импорта: " + (e instanceof Error ? e.message : String(e)));
     }
   };
   const exportZip = async () => {
@@ -260,6 +271,9 @@ export default function App() {
 
   return (
     <div className="grid h-full" style={{ gridTemplateRows: "44px 1fr", gridTemplateColumns: "224px 1fr 268px" }}>
+      {pendingImport && (
+        <ImportReview report={pendingImport} onCancel={() => setPendingImport(null)} onConfirm={() => { applyImport(pendingImport); setPendingImport(null); }} />
+      )}
       {/* HEADER */}
       <header className="col-span-3 flex items-center gap-2 border-b border-[#26262a] bg-[#131315] px-3">
         <div className="mr-2 flex items-baseline gap-2">

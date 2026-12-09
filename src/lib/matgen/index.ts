@@ -11,5 +11,5 @@ export { varyDoc, makeRng, cloneDoc, jitterColor, lerpColor } from "./vary";
 export { autoLayout, nodeHeight } from "./layout";
 export { Mat, Ref } from "./builder";
 export { getPresets, getPreset, getCategories } from "./presets";
-export { normalizeDoc } from "./normalize";
+export { normalizeDoc, normalizeDocWithReport, MAX_IMPORT_WARNINGS, type NormalizeReport } from "./normalize";
 export * from "./graphOps";

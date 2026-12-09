@@ -13,7 +13,7 @@
 ## Использование в three.js
 
 ```ts
-import { MaterialBaker, createMaterial, normalizeDoc } from "./matgen";
+import { MaterialBaker, createMaterial, normalizeDoc, normalizeDocWithReport } from "./matgen";
 
 const baker = new MaterialBaker(renderer); // тот же WebGLRenderer, что и для сцены
 baker.setResolution(2048);
@@ -39,6 +39,15 @@ const files = await baker.exportMaps(doc, 2048, ({ completed, total, name }) => 
 
 Нужен WebGL2 + `EXT_color_buffer_float` (есть почти везде). Пересборка при изменении `doc`: снова `baker.bake(doc)` и
 `applyMaterial(material, doc, maps, repeat)`.
+
+### Проверка импорта
+
+`normalizeDocWithReport(raw)` возвращает нормализованный `doc`, первые 100 сообщений
+`warnings` и общий `warningCount`. Сообщения описывают распознанные исправления
+(неизвестные ноды/поля, связи, типы и диапазоны); отсутствующие необязательные поля
+заполняются по умолчанию без предупреждения. Циклы и невалидная структура вызывают ошибку.
+Отчёт не является полной проверкой совместимости и не конвертирует другие диалекты
+`procmat/1`; его следует показывать до применения данных.
 
 ### Вариации
 

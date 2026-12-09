@@ -48,6 +48,7 @@ export default tseslint.config(
         fetch: "readonly",
         document: "readonly",
         window: "readonly",
+        navigator: "readonly",
         localStorage: "readonly",
         Event: "readonly",
         Buffer: "readonly",
