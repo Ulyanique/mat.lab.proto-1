@@ -12,6 +12,7 @@ import { loadJSON, saveJSON } from "@/app/persist";
 import { download, slug } from "@/app/filename";
 import { mapProgress, type ExportProgress } from "@/app/exportProgress";
 import { prepareImport, type PreparedImport } from "@/app/importMaterial";
+import { readImportFile } from "@/app/importLimits";
 import GraphEditor from "@/ui/GraphEditor";
 import { Inspector, Library } from "@/ui/panels";
 import ViewportPanel from "@/ui/ViewportPanel";
@@ -302,9 +303,15 @@ export default function App() {
           accept=".json,application/json"
           hidden
           onChange={async (e) => {
-            const f = e.target.files?.[0];
-            if (f) importText(await f.text());
-            e.target.value = "";
+            const input = e.currentTarget;
+            const f = input.files?.[0];
+            try {
+              if (f) importText(await readImportFile(f));
+            } catch (error) {
+              say("Ошибка импорта: " + (error instanceof Error ? error.message : String(error)));
+            } finally {
+              input.value = "";
+            }
           }}
         />
         <div className="ml-auto flex min-w-0 items-center gap-3 text-[10px] text-[#8a8a92]">

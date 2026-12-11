@@ -1,4 +1,5 @@
 import { MAX_IMPORT_WARNINGS, normalizeDocWithReport, type MaterialDoc } from "@/lib/matgen";
+import { checkImportComplexity, checkImportText } from "./importLimits";
 
 class ImportError extends Error {
   readonly cause: unknown;
@@ -17,7 +18,9 @@ export interface PreparedImport {
 
 /** Подготовка без изменения приложения: библиотека обрабатывается целиком или отклоняется. */
 export function prepareImport(text: string, builtinIds: ReadonlySet<string> = new Set(), userIds: ReadonlySet<string> = new Set()): PreparedImport {
+  checkImportText(text);
   const raw: unknown = JSON.parse(text);
+  checkImportComplexity(raw);
   const isLibrary = Array.isArray(raw);
   const inputs: unknown[] = isLibrary ? raw : [raw];
   const docs: MaterialDoc[] = [], warnings: string[] = [];

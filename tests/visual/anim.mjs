@@ -18,7 +18,8 @@
  * для тонмаппинга: npm run test:anim -- --tone-mapping;
  * для повтора вида: npm run test:anim -- --view-tiling;
  * для проверки импорта: npm run test:anim -- --import-review;
- * для времени предпросмотра нод: npm run test:anim -- --node-preview
+ * для времени предпросмотра нод: npm run test:anim -- --node-preview;
+ * для пределов импорта: npm run test:anim -- --import-limits
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -42,6 +43,7 @@ const toneMapping = process.argv.includes("--tone-mapping");
 const viewTiling = process.argv.includes("--view-tiling");
 const importReview = process.argv.includes("--import-review");
 const nodePreview = process.argv.includes("--node-preview");
+const importLimits = process.argv.includes("--import-limits");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -257,6 +259,52 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (importLimits) {
+    const file = path.join(artifacts, "import-limit-fixture.json");
+    const input = await page.$('input[type="file"]');
+    if (!input) fail("поле импорта не найдено");
+    const statusText = () => page.$eval('[role="status"]', (el) => el.textContent);
+    const waitError = (part) => page.waitForFunction((s) => [...document.querySelectorAll('[role="status"]')].some((e) => e.textContent.includes(s)), {}, part);
+    const snapshot = () => page.evaluate(() => [localStorage.getItem("procmat.doc.v1"), localStorage.getItem("procmat.user.v1")]);
+    await sleep(700);
+    const before = await snapshot();
+    await page.evaluate(() => {
+      const original = window.File.prototype.text;
+      window.File.prototype.text = function () { window.__fileRead = true; return original.call(this); };
+      window.__fileRead = false;
+    });
+    await writeFile(file, " ".repeat(5_000_001));
+    await input.uploadFile(file);
+    await waitError("5 МБ");
+    if (await page.evaluate(() => window.__fileRead)) fail("слишком большой файл был прочитан");
+    if (await page.$eval('input[type="file"]', (el) => el.value)) fail("после ошибки поле файла не сброшено");
+    if (JSON.stringify(await snapshot()) !== JSON.stringify(before)) fail("слишком большой файл изменил материал или библиотеку");
+    await page.waitForFunction(() => ![...document.querySelectorAll('[role="status"]')].some((e) => e.textContent.includes("5 МБ")));
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: async () => "я".repeat(2_500_001) } });
+    });
+    await clickSeg(page, "Из буфера");
+    await waitError("5 МБ");
+    await sleep(300);
+    if (JSON.stringify(await snapshot()) !== JSON.stringify(before)) fail("слишком большой буфер изменил данные");
+    const original = JSON.parse(await readFile(path.join(root, "materials", "wood_oak.json"), "utf8"));
+    await writeFile(file, JSON.stringify([original, { nodes: Array(257).fill(null) }]));
+    await input.uploadFile(file);
+    await waitError("Материал #2: не более 256 нод");
+    if (JSON.stringify(await snapshot()) !== JSON.stringify(before)) fail("превышение лимита изменило часть библиотеки");
+    await writeFile(file, JSON.stringify({ ...original, id: "after_limit" }));
+    await input.uploadFile(file);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("procmat.doc.v1") || "null")?.id === "after_limit");
+    if (await page.$("dialog[open]")) fail("корректный импорт после ошибки вызвал диалог");
+    log(`пределы импорта: ${await statusText()}`);
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close();
+    vite.kill("SIGTERM");
+    console.log("✓ import-limits: файл до чтения, буфер, атомарная библиотека, повторный импорт");
+    process.exit(0);
+  }
 
   if (nodePreview) {
     await pick(page, "лав", "Лава", 500);
