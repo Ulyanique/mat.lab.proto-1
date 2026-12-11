@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadJSON, removeKey, saveJSON, type StorageLike } from "../persist";
+import { loadJSON, loadText, removeKey, saveJSON, type StorageLike } from "../persist";
 
 function fakeStorage(): StorageLike & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -21,6 +21,14 @@ describe("persist", () => {
   it("отсутствующий ключ → fallback", () => {
     const st = fakeStorage();
     expect(loadJSON("нет", "дефолт", st)).toBe("дефолт");
+  });
+
+  it("возвращает исходную строку для восстановления и переносит ошибку доступа", () => {
+    const st = fakeStorage();
+    st.data.set("bad", "{не json");
+    expect(loadText("bad", st)).toBe("{не json");
+    expect(loadText("нет", st)).toBeNull();
+    expect(loadText("bad", { ...st, getItem: () => { throw new Error("blocked"); } })).toBeNull();
   });
 
   it("повреждённый JSON → fallback, не исключение", () => {

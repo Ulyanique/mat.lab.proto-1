@@ -17,6 +17,15 @@ function defaultStorage(): StorageLike | undefined {
   }
 }
 
+/** Прочитать исходную строку, если хранилище доступно. */
+export function loadText(key: string, storage?: StorageLike): string | null {
+  try {
+    return (storage ?? defaultStorage())?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Прочитать JSON из хранилища; при любой ошибке вернуть `fallback`. */
 export function loadJSON<T>(key: string, fallback: T, storage?: StorageLike): T {
   try {

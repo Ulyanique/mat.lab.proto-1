@@ -2,13 +2,9 @@ import JSZip from "jszip";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NODE_DEFS, cloneDoc, getPresets, makeRng, normalizeDoc, varyDoc, type MaterialDoc } from "@/lib/matgen";
 import { DEFAULT_VIEW, type BakeInfo, type Viewport, type ViewSettings } from "@/viewport/Viewport";
-import { normalizeSparkSettings } from "@/viewport/sparkParticles";
-import { normalizeBloomStrength } from "@/viewport/sceneBloom";
-import { normalizeSmokeSettings } from "@/viewport/smokeParticles";
-import { normalizeToneMapping } from "@/viewport/toneMapping";
-import { normalizeViewTiling } from "@/viewport/viewTiling";
+import { restoreUserLibrary, restoreViewSettings } from "@/app/restoreState";
 import { createHistory } from "@/app/history";
-import { loadJSON, saveJSON } from "@/app/persist";
+import { loadJSON, loadText, saveJSON } from "@/app/persist";
 import { download, slug } from "@/app/filename";
 import { mapProgress, type ExportProgress } from "@/app/exportProgress";
 import { prepareImport, type PreparedImport } from "@/app/importMaterial";
@@ -47,25 +43,12 @@ export default function App() {
   );
   const [selected, setSelected] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; out: string; kind: "float" | "color" | "uv" } | null>(null);
-  const [settings, setSettings] = useState<ViewSettings>(() => {
-    const saved = { ...DEFAULT_VIEW, ...loadJSON<Partial<ViewSettings>>(LS_VIEW, {}) };
-    return {
-      ...saved, ...normalizeSparkSettings(saved), ...normalizeSmokeSettings(saved),
-      sceneBloom: saved.sceneBloom === true, bloomStrength: normalizeBloomStrength(saved.bloomStrength),
-      sceneSmoke: saved.sceneSmoke === true, toneMapping: normalizeToneMapping(saved.toneMapping),
-      viewTiling: normalizeViewTiling(saved.viewTiling), view: "final",
-    };
-  });
-  const [user, setUser] = useState<MaterialDoc[]>(() => {
-    const u = loadJSON<MaterialDoc[]>(LS_USER, []);
-    return u.flatMap((d) => {
-      try {
-        return [normalizeDoc(d)];
-      } catch {
-        return [];
-      }
-    });
-  });
+  const [settings, setSettings] = useState<ViewSettings>(() => restoreViewSettings(loadJSON<unknown>(LS_VIEW, null), DEFAULT_VIEW));
+  const [restoredUser] = useState(() => restoreUserLibrary(loadText(LS_USER)));
+  const [user, setUser] = useState<MaterialDoc[]>(restoredUser.docs);
+  const [recoveryData, setRecoveryData] = useState(restoredUser.recovery);
+  // Не перезаписывать исходную библиотеку при открытии: повреждённые записи могут понадобиться для восстановления.
+  const initialUser = useRef(user);
   const [info, setInfo] = useState<BakeInfo>({ ms: 0, error: null });
   const [exportSize, setExportSize] = useState(2048);
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
@@ -160,7 +143,9 @@ export default function App() {
     const t = setTimeout(() => void saveJSON(LS_DOC, doc), 500);
     return () => clearTimeout(t);
   }, [doc]);
-  useEffect(() => void saveJSON(LS_USER, user), [user]);
+  useEffect(() => {
+    if (user !== initialUser.current) saveJSON(LS_USER, user);
+  }, [user]);
   useEffect(() => void saveJSON(LS_VIEW, settings), [settings]);
 
   // сигнатура содержимого (без позиций нод) — чтобы не перезапекать при перемещении
@@ -274,6 +259,15 @@ export default function App() {
     <div className="grid h-full" style={{ gridTemplateRows: "44px 1fr", gridTemplateColumns: "224px 1fr 268px" }}>
       {pendingImport && (
         <ImportReview report={pendingImport} onCancel={() => setPendingImport(null)} onConfirm={() => { applyImport(pendingImport); setPendingImport(null); }} />
+      )}
+      {recoveryData !== null && (
+        <div role="alert" className="fixed bottom-4 right-4 z-50 max-w-[360px] rounded border border-[#9f7444] bg-[#25201a] p-3 text-[12px] text-[#f3e4c9] shadow-xl">
+          <p>Часть сохранённой библиотеки исправлена или недоступна. Изменение «Мои» заменит исходную запись; сначала можно скачать её для восстановления.</p>
+          <div className="mt-2 flex gap-2">
+            <button className="btn" onClick={() => download(new Blob([recoveryData], { type: "application/json" }), "procmat-library-recovery.json")}>Скачать исходные данные</button>
+            <button className="btn" onClick={() => setRecoveryData(null)}>Закрыть</button>
+          </div>
+        </div>
       )}
       {/* HEADER */}
       <header className="col-span-3 flex items-center gap-2 border-b border-[#26262a] bg-[#131315] px-3">
