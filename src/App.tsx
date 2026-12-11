@@ -1,8 +1,8 @@
 import JSZip from "jszip";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { NODE_DEFS, cloneDoc, getPresets, makeRng, normalizeDoc, varyDoc, type MaterialDoc } from "@/lib/matgen";
+import { NODE_DEFS, cloneDoc, getPresets, makeRng, varyDoc, type MaterialDoc } from "@/lib/matgen";
 import { DEFAULT_VIEW, type BakeInfo, type Viewport, type ViewSettings } from "@/viewport/Viewport";
-import { restoreUserLibrary, restoreViewSettings } from "@/app/restoreState";
+import { restoreCurrentDocument, restoreUserLibrary, restoreViewSettings } from "@/app/restoreState";
 import { createHistory } from "@/app/history";
 import { loadJSON, loadText, saveJSON } from "@/app/persist";
 import { download, slug } from "@/app/filename";
@@ -20,19 +20,18 @@ const LS_VIEW = "procmat.view.v1";
 
 export default function App() {
   const presets = useMemo(() => getPresets(), []);
-  const initial = useMemo(() => {
-    const saved = loadJSON<MaterialDoc | null>(LS_DOC, null);
-    if (saved) {
-      try {
-        return normalizeDoc(saved);
-      } catch {
-        /* повреждённое сохранение — берём пресет */
-      }
-    }
-    return cloneDoc(presets.find((p) => p.id === "wood_oak") ?? presets[0]);
-  }, [presets]);
-
+  const [restoredDoc] = useState(() => {
+    const text = loadText(LS_DOC);
+    return {
+      ...restoreCurrentDocument(text, cloneDoc(presets.find((p) => p.id === "wood_oak") ?? presets[0])),
+      hadSaved: text !== null,
+    };
+  });
+  const initial = restoredDoc.doc;
   const [doc, setDoc] = useState<MaterialDoc>(initial);
+  const initialDoc = useRef(doc);
+  const documentChanged = useRef(false);
+  const [documentRecovery, setDocumentRecovery] = useState(restoredDoc.recovery);
   const docRef = useRef(doc);
   const hist = useRef(createHistory<MaterialDoc>());
   // кнопки undo/redo читают состояние истории через state (не через ref в рендере)
@@ -140,9 +139,14 @@ export default function App() {
 
   // persistence (ошибки квоты не должны ронять приложение)
   useEffect(() => {
+    // Существующая строка не перезаписывается при открытии, даже если закрыть предупреждение.
+    if (restoredDoc.hadSaved && !documentChanged.current) {
+      if (doc === initialDoc.current) return;
+      documentChanged.current = true;
+    }
     const t = setTimeout(() => void saveJSON(LS_DOC, doc), 500);
     return () => clearTimeout(t);
-  }, [doc]);
+  }, [doc, restoredDoc.hadSaved]);
   useEffect(() => {
     if (user !== initialUser.current) saveJSON(LS_USER, user);
   }, [user]);
@@ -260,13 +264,26 @@ export default function App() {
       {pendingImport && (
         <ImportReview report={pendingImport} onCancel={() => setPendingImport(null)} onConfirm={() => { applyImport(pendingImport); setPendingImport(null); }} />
       )}
-      {recoveryData !== null && (
-        <div role="alert" className="fixed bottom-4 right-4 z-50 max-w-[360px] rounded border border-[#9f7444] bg-[#25201a] p-3 text-[12px] text-[#f3e4c9] shadow-xl">
-          <p>Часть сохранённой библиотеки исправлена или недоступна. Изменение «Мои» заменит исходную запись; сначала можно скачать её для восстановления.</p>
-          <div className="mt-2 flex gap-2">
-            <button className="btn" onClick={() => download(new Blob([recoveryData], { type: "application/json" }), "procmat-library-recovery.json")}>Скачать исходные данные</button>
-            <button className="btn" onClick={() => setRecoveryData(null)}>Закрыть</button>
-          </div>
+      {(documentRecovery !== null || recoveryData !== null) && (
+        <div className="fixed bottom-4 right-4 z-50 flex max-h-[calc(100vh-32px)] w-[min(360px,calc(100vw-32px))] flex-col gap-2 overflow-y-auto">
+          {documentRecovery !== null && (
+            <div role="alert" className="rounded border border-[#9f7444] bg-[#25201a] p-3 text-[12px] text-[#f3e4c9] shadow-xl">
+              <p>Сохранённый материал исправлен или недоступен. Изменение материала или выбор другого заменит исходную запись; сначала можно скачать её для восстановления.</p>
+              <div className="mt-2 flex gap-2">
+                <button className="btn" onClick={() => download(new Blob([documentRecovery], { type: "application/json" }), "procmat-document-recovery.json")}>Скачать исходный материал</button>
+                <button className="btn" aria-label="Закрыть предупреждение о материале" onClick={() => setDocumentRecovery(null)}>Закрыть</button>
+              </div>
+            </div>
+          )}
+          {recoveryData !== null && (
+            <div role="alert" className="rounded border border-[#9f7444] bg-[#25201a] p-3 text-[12px] text-[#f3e4c9] shadow-xl">
+              <p>Часть сохранённой библиотеки исправлена или недоступна. Изменение «Мои» заменит исходную запись; сначала можно скачать её для восстановления.</p>
+              <div className="mt-2 flex gap-2">
+                <button className="btn" onClick={() => download(new Blob([recoveryData], { type: "application/json" }), "procmat-library-recovery.json")}>Скачать исходные данные</button>
+                <button className="btn" aria-label="Закрыть предупреждение о библиотеке" onClick={() => setRecoveryData(null)}>Закрыть</button>
+              </div>
+            </div>
+          )}
         </div>
       )}
       {/* HEADER */}

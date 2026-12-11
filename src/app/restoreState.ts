@@ -44,6 +44,17 @@ export function restoreViewSettings(raw: unknown, defaults: ViewSettings): ViewS
   };
 }
 
+/** Неизменённое сохранение не требует копии; невалидное или исправленное сохраняется для скачивания. */
+export function restoreCurrentDocument(text: string | null, fallback: MaterialDoc): { doc: MaterialDoc; recovery: string | null } {
+  if (text === null) return { doc: fallback, recovery: null };
+  try {
+    const result = normalizeDocWithReport(JSON.parse(text) as unknown);
+    return { doc: result.doc, recovery: result.warningCount ? text : null };
+  } catch {
+    return { doc: fallback, recovery: text };
+  }
+}
+
 /** Доступные материалы восстанавливаются по одному; исходную строку с ошибками можно скачать. */
 export function restoreUserLibrary(text: string | null): { docs: MaterialDoc[]; recovery: string | null } {
   if (text === null) return { docs: [], recovery: null };

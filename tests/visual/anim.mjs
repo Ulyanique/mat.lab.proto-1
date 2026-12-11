@@ -20,7 +20,8 @@
  * для проверки импорта: npm run test:anim -- --import-review;
  * для времени предпросмотра нод: npm run test:anim -- --node-preview;
  * для пределов импорта: npm run test:anim -- --import-limits;
- * для восстановления сохранений: npm run test:anim -- --restore-state
+ * для восстановления сохранений: npm run test:anim -- --restore-state;
+ * для восстановления текущего материала: npm run test:anim -- --restore-doc
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -46,6 +47,7 @@ const importReview = process.argv.includes("--import-review");
 const nodePreview = process.argv.includes("--node-preview");
 const importLimits = process.argv.includes("--import-limits");
 const restoreState = process.argv.includes("--restore-state");
+const restoreDoc = process.argv.includes("--restore-doc");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -224,12 +226,14 @@ try {
   page.setDefaultTimeout(15_000);
   // малое разрешение бейка: под SwiftShader перебейк на кадр должен быть дешёвым
   const staticEmbers = embers || bloom || sceneSmoke || toneMapping || viewTiling ? JSON.parse(await readFile(path.join(root, "tests/visual/fixtures/embers-static.json"), "utf8")) : null;
-  const recoveryMaterial = restoreState ? { ...JSON.parse(await readFile(path.join(root, "materials/wood_oak.json"), "utf8")), id: "recovered", name: "Восстановленный материал", category: "Мои" } : null;
-  const recoveryRaw = restoreState ? JSON.stringify([recoveryMaterial, null, { nope: true }]) : null;
-  await page.evaluateOnNewDocument((sceneTest, oldDoc, captureDownload, recovery) => {
+  const recoveryMaterial = restoreState || restoreDoc ? { ...JSON.parse(await readFile(path.join(root, "materials/wood_oak.json"), "utf8")), id: "recovered", name: "Восстановленный материал", category: "Мои" } : null;
+  const recoveryRaw = restoreState || restoreDoc ? JSON.stringify([recoveryMaterial, null, { nope: true }]) : null;
+  const documentRaw = restoreDoc ? '{"данные": [некорректно' : null;
+  await page.evaluateOnNewDocument((sceneTest, oldDoc, captureDownload, recovery, damagedDocument) => {
     try {
       localStorage.setItem("procmat.view.v1", JSON.stringify(sceneTest || oldDoc ? { resolution: 256, playing: false, sceneSparks: false, sceneBloom: false, sceneSmoke: false } : { resolution: 256, playing: false }));
       if (oldDoc) localStorage.setItem("procmat.doc.v1", JSON.stringify(oldDoc));
+      if (damagedDocument !== null) localStorage.setItem("procmat.doc.v1", damagedDocument);
       if (recovery !== null) {
         localStorage.setItem("procmat.user.v1", recovery);
         localStorage.setItem("procmat.view.v1", JSON.stringify({ resolution: 256, playing: false, shape: "__proto__", env: "constructor", stage: "bad", backdrop: "bad", exposure: 900, envIntensity: -20, autoRotate: "bad", view: "node" }));
@@ -244,7 +248,7 @@ try {
     } catch {
       /* приватный режим и т.п. */
     }
-  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive || toneMapping || viewTiling || restoreState, recoveryRaw);
+  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive || toneMapping || viewTiling || restoreState || restoreDoc, recoveryRaw, documentRaw);
   const errors = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
@@ -267,6 +271,44 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (restoreDoc) {
+    await page.waitForSelector('button[aria-label="Закрыть предупреждение о материале"]');
+    if ((await page.$$('[role="alert"]')).length !== 2) fail("при повреждении материала и библиотеки должны показываться оба предупреждения");
+    await sleep(900);
+    const snapshot = () => page.evaluate(() => [localStorage.getItem("procmat.doc.v1"), localStorage.getItem("procmat.user.v1")]);
+    if (JSON.stringify(await snapshot()) !== JSON.stringify([documentRaw, recoveryRaw])) fail("запуск перезаписал повреждённые данные");
+    await race(page.screenshot({ path: path.join(artifacts, "restore-doc.png") }), 15_000, "снимок восстановления материала на паузе");
+    await clickSeg(page, "Скачать исходный материал");
+    if (await page.evaluate(async () => window.__lastDownloadBlob?.text()) !== documentRaw) fail("копия материала отличается от исходной строки");
+    await clickSeg(page, "Скачать исходные данные");
+    if (await page.evaluate(async () => window.__lastDownloadBlob?.text()) !== recoveryRaw) fail("копия библиотеки отличается от исходной строки");
+    await page.$eval('button[aria-label="Закрыть предупреждение о материале"]', (el) => el.click());
+    await sleep(800);
+    if (JSON.stringify(await snapshot()) !== JSON.stringify([documentRaw, recoveryRaw])) fail("закрытие предупреждения перезаписало данные");
+    await pick(page, "орех", "Орех", 600);
+    await page.waitForFunction(() => { try { return JSON.parse(localStorage.getItem("procmat.doc.v1"))?.id === "wood_walnut"; } catch { return false; } });
+    if ((await snapshot())[1] !== recoveryRaw) fail("смена материала изменила библиотеку");
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.down("Control"); await page.keyboard.press("KeyZ"); await page.keyboard.up("Control");
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("procmat.doc.v1"))?.id === "wood_oak");
+    const repairedRaw = JSON.stringify({ ...recoveryMaterial, obsolete: "неизвестное поле" });
+    await page.evaluate((raw) => { localStorage.setItem("procmat.doc.v1", raw); localStorage.setItem("procmat.user.v1", "[]"); }, repairedRaw);
+    await page.close();
+    const second = await browser.newPage();
+    second.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+    await second.goto(URL_, { waitUntil: "networkidle0", timeout: 60_000 });
+    await second.waitForSelector('button[aria-label="Закрыть предупреждение о материале"]');
+    await sleep(900);
+    const restored = await second.evaluate(() => ({ raw: localStorage.getItem("procmat.doc.v1"), hasName: [...document.querySelectorAll("input")].some((el) => el.value === "Восстановленный материал") }));
+    if (restored.raw !== repairedRaw || !restored.hasName) fail("исправляемый материал не восстановлен без перезаписи");
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close();
+    vite.kill("SIGTERM");
+    console.log("✓ restore-doc: сохранение оригинала, два предупреждения, правка, undo и исправляемый документ");
+    process.exit(0);
+  }
 
   if (restoreState) {
     await page.waitForSelector('[role="alert"]');

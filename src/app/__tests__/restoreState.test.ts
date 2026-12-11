@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { getPreset } from "@/lib/matgen";
 import { DEFAULT_VIEW } from "@/viewport/Viewport";
-import { restoreUserLibrary, restoreViewSettings } from "../restoreState";
+import { restoreCurrentDocument, restoreUserLibrary, restoreViewSettings } from "../restoreState";
 
 describe("восстановление настроек вида", () => {
   it("безопасно обрабатывает неправильные типы и пустое хранилище", () => {
@@ -28,6 +28,27 @@ describe("восстановление настроек вида", () => {
     expect(invalidNumbers.resolution).toBe(DEFAULT_VIEW.resolution);
     expect(invalidNumbers.exposure).toBe(DEFAULT_VIEW.exposure);
     expect(invalidNumbers.envIntensity).toBe(DEFAULT_VIEW.envIntensity);
+  });
+});
+
+describe("восстановление текущего материала", () => {
+  const fallback = getPreset("wood_oak")!;
+  it("различает отсутствие записи и повреждённое сохранение", () => {
+    expect(restoreCurrentDocument(null, fallback)).toEqual({ doc: fallback, recovery: null });
+    for (const text of ["", "null", "4", "{}", "{broken"]) {
+      expect(restoreCurrentDocument(text, fallback)).toEqual({ doc: fallback, recovery: text });
+    }
+  });
+  it("сохраняет оригинал при исправлениях и не изменяет правильные материалы", () => {
+    const correct = getPreset("fire_lava")!;
+    expect(restoreCurrentDocument(JSON.stringify(correct), fallback)).toEqual({ doc: correct, recovery: null });
+    const text = JSON.stringify({ ...correct, obsolete: "data" });
+    expect(restoreCurrentDocument(text, fallback)).toEqual({ doc: correct, recovery: text });
+    const cycle = { nodes: [
+      { id: "a", type: "math", inputs: { a: { node: "a" } } },
+      { id: "out", type: "output", inputs: {} },
+    ] };
+    expect(restoreCurrentDocument(JSON.stringify(cycle), fallback)).toEqual({ doc: fallback, recovery: JSON.stringify(cycle) });
   });
 });
 

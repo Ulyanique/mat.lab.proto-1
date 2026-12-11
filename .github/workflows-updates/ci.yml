@@ -63,6 +63,7 @@ jobs:
       - run: npm run test:anim -- --node-preview
       - run: npm run test:anim -- --import-limits
       - run: npm run test:anim -- --restore-state
+      - run: npm run test:anim -- --restore-doc
       - name: Upload screenshot
         if: always()
         uses: actions/upload-artifact@v4
