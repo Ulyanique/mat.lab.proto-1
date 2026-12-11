@@ -1,6 +1,12 @@
 import { useState, type ReactNode } from "react";
-import { PHYS_DEFS, type MaterialDoc } from "@/lib/matgen";
+import { PHYS_DEFS, isAnimated, type MaterialDoc } from "@/lib/matgen";
 import type { Backdrop, EnvName, Stage, ViewSettings } from "@/viewport/Viewport";
+import { MAX_SPARK_COUNT, SPARK_SIZE_RANGE, SPARK_SPEED_RANGE } from "@/viewport/sparkParticles";
+import { BLOOM_STRENGTH_RANGE } from "@/viewport/sceneBloom";
+import { SMOKE_DENSITY_RANGE, SMOKE_SPEED_RANGE } from "@/viewport/smokeParticles";
+import type { ToneMapping } from "@/viewport/toneMapping";
+import { VIEW_TILING_RANGE } from "@/viewport/viewTiling";
+import { exportProgressText, type ExportProgress } from "@/app/exportProgress";
 import { ColorField, NumberField } from "./controls";
 
 // ---------- Библиотека ----------
@@ -70,11 +76,11 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
     </div>
   );
 }
-function Seg<T extends string | number>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
+function Seg<T extends string | number>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label?: string }) {
   return (
-    <div className="seg">
+    <div className="seg" role={label ? "group" : undefined} aria-label={label}>
       {options.map(([k, l]) => (
-        <button key={String(k)} className={value === k ? "on" : ""} onClick={() => onChange(k)}>
+        <button key={String(k)} className={value === k ? "on" : ""} aria-pressed={value === k} onClick={() => onChange(k)}>
           {l}
         </button>
       ))}
@@ -83,7 +89,7 @@ function Seg<T extends string | number>({ value, options, onChange }: { value: T
 }
 
 export function Inspector({
-  doc, onEdit, settings, onSettings, exportSize, setExportSize, onExportZip, onExportJson, onCopyJson, onScreenshot, busy,
+  doc, onEdit, settings, onSettings, exportSize, setExportSize, onExportZip, onExportJson, onCopyJson, onScreenshot, exportProgress,
 }: {
   doc: MaterialDoc;
   onEdit: (fn: (d: MaterialDoc) => void, key?: string) => void;
@@ -95,7 +101,7 @@ export function Inspector({
   onExportJson: () => void;
   onCopyJson: () => void;
   onScreenshot: () => void;
-  busy: boolean;
+  exportProgress: ExportProgress | null;
 }) {
   const groups = Array.from(new Set(PHYS_DEFS.map((d) => d.group)));
   return (
@@ -131,15 +137,72 @@ export function Inspector({
         <Row label="Разрешение">
           <Seg<number> value={settings.resolution} options={[[512, "512"], [1024, "1K"], [2048, "2K"]]} onChange={(v) => onSettings({ resolution: v })} />
         </Row>
-        <Row label="Экспозиция">
-          <NumberField value={settings.exposure} min={0.2} max={4} step={0.01} onChange={(v) => onSettings({ exposure: v })} />
+        <Row label="Повтор вида">
+          <NumberField label="Повтор текстуры в виде" value={settings.viewTiling} min={VIEW_TILING_RANGE[0]} max={VIEW_TILING_RANGE[1]} step={0.25} onChange={(v) => onSettings({ viewTiling: v })} />
         </Row>
+        <p className="text-[10px] text-[#8a8a92]">Множитель тайлинга материала только для объекта; карты и JSON не меняются.</p>
+        <Row label="Тонмаппинг">
+          <select aria-label="Тонмаппинг" value={settings.toneMapping} onChange={(e) => onSettings({ toneMapping: e.target.value as ToneMapping })}>
+            <option value="aces">ACES</option>
+            <option value="agx">AgX</option>
+            <option value="neutral">Neutral</option>
+            <option value="none">Без тонмаппинга</option>
+          </select>
+        </Row>
+        <Row label="Экспозиция">
+          <NumberField label="Экспозиция" value={settings.exposure} min={0.2} max={4} step={0.01} onChange={(v) => onSettings({ exposure: v })} />
+        </Row>
+        {settings.toneMapping === "none" && <p className="text-[10px] text-[#8a8a92]">Без тонмаппинга экспозиция не применяется; яркие области могут обрезаться.</p>}
         <Row label="Свет окруж.">
           <NumberField value={settings.envIntensity} min={0} max={4} step={0.01} onChange={(v) => onSettings({ envIntensity: v })} />
         </Row>
         <Row label="Вращение">
           <Seg<string> value={settings.autoRotate ? "on" : "off"} options={[["off", "Выкл"], ["on", "Авто"]]} onChange={(v) => onSettings({ autoRotate: v === "on" })} />
         </Row>
+        <Row label="Искры сцены">
+          <Seg<string> label="Искры сцены" value={settings.sceneSparks ? "on" : "off"} options={[["off", "Выкл"], ["on", "Вкл"]]} onChange={(v) => onSettings({ sceneSparks: v === "on" })} />
+        </Row>
+        {settings.sceneSparks && (
+          <>
+            <Row label="Количество">
+              <NumberField label="Количество искр" value={settings.sparkCount} min={0} max={MAX_SPARK_COUNT} step={10} int onChange={(v) => onSettings({ sparkCount: v })} />
+            </Row>
+            <Row label="Размер">
+              <NumberField label="Размер искр" value={settings.sparkSize} min={SPARK_SIZE_RANGE[0]} max={SPARK_SIZE_RANGE[1]} step={0.05} onChange={(v) => onSettings({ sparkSize: v })} />
+            </Row>
+            <Row label="Скорость">
+              <NumberField label="Скорость искр" value={settings.sparkSpeed} min={SPARK_SPEED_RANGE[0]} max={SPARK_SPEED_RANGE[1]} step={0.1} onChange={(v) => onSettings({ sparkSpeed: v })} />
+            </Row>
+          </>
+        )}
+        <Row label="Дым сцены">
+          <Seg<string> label="Дым сцены" value={settings.sceneSmoke ? "on" : "off"} options={[["off", "Выкл"], ["on", "Вкл"]]} onChange={(v) => onSettings({ sceneSmoke: v === "on" })} />
+        </Row>
+        {settings.sceneSmoke && (
+          <>
+            <Row label="Плотность">
+              <NumberField label="Плотность дыма" value={settings.smokeDensity} min={SMOKE_DENSITY_RANGE[0]} max={SMOKE_DENSITY_RANGE[1]} step={0.05} onChange={(v) => onSettings({ smokeDensity: v })} />
+            </Row>
+            <Row label="Скорость">
+              <NumberField label="Скорость дыма" value={settings.smokeSpeed} min={SMOKE_SPEED_RANGE[0]} max={SMOKE_SPEED_RANGE[1]} step={0.1} onChange={(v) => onSettings({ smokeSpeed: v })} />
+            </Row>
+          </>
+        )}
+        <Row label="Ореол">
+          <Seg<string> label="Ореол" value={settings.sceneBloom ? "on" : "off"} options={[["off", "Выкл"], ["on", "Вкл"]]} onChange={(v) => onSettings({ sceneBloom: v === "on" })} />
+        </Row>
+        {settings.sceneBloom && (
+          <Row label="Сила ореола">
+            <NumberField label="Сила ореола" value={settings.bloomStrength} min={BLOOM_STRENGTH_RANGE[0]} max={BLOOM_STRENGTH_RANGE[1]} step={0.05} onChange={(v) => onSettings({ bloomStrength: v })} />
+          </Row>
+        )}
+        {(settings.sceneSparks || settings.sceneSmoke || settings.sceneBloom) && <p className="text-[10px] text-[#8a8a92]">Эффекты вида видны в рендере PNG, но не входят в карты и JSON материала.</p>}
+        {settings.sceneBloom && <p className="text-[10px] text-[#8a8a92]">Ореол увеличивает нагрузку на GPU.</p>}
+        {(isAnimated(doc) || settings.sceneSparks || settings.sceneSmoke) && (
+          <Row label="Анимация">
+            <Seg<string> label="Анимация" value={settings.playing ? "on" : "off"} options={[["off", "Пауза"], ["on", "▶"]]} onChange={(v) => onSettings({ playing: v === "on" })} />
+          </Row>
+        )}
       </Section>
 
       {groups.map((g) => (
@@ -161,10 +224,16 @@ export function Inspector({
           <Seg<number> value={exportSize} options={[[512, "512"], [1024, "1K"], [2048, "2K"]]} onChange={setExportSize} />
         </Row>
         <div className="grid grid-cols-2 gap-1.5 pt-1">
-          <button className="btn" disabled={busy} onClick={onExportZip}>{busy ? "…" : "Карты PNG (zip)"}</button>
+          <button className="btn" disabled={!!exportProgress} onClick={onExportZip}>Карты PNG (zip)</button>
           <button className="btn" onClick={onScreenshot}>Рендер PNG</button>
           <button className="btn" onClick={onExportJson}>JSON файл</button>
           <button className="btn" onClick={onCopyJson}>Копировать JSON</button>
+        </div>
+        <div className="space-y-1 text-[11px] text-[#c4c4c8]" aria-label="Экспорт карт">
+          <div role="status" aria-live="polite" aria-atomic="true">{exportProgress ? exportProgressText(exportProgress) : ""}</div>
+          {exportProgress?.stage === "maps" && (
+            <progress className="h-1.5 w-full accent-[#d8d8db]" aria-label="Готовность карт PNG" value={exportProgress.completed} max={exportProgress.total} />
+          )}
         </div>
       </Section>
     </div>

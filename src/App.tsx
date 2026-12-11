@@ -1,72 +1,64 @@
 import JSZip from "jszip";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { NODE_DEFS, cloneDoc, getPresets, makeRng, normalizeDoc, varyDoc, type MaterialDoc } from "@/lib/matgen";
+import { NODE_DEFS, cloneDoc, getPresets, makeRng, varyDoc, type MaterialDoc } from "@/lib/matgen";
 import { DEFAULT_VIEW, type BakeInfo, type Viewport, type ViewSettings } from "@/viewport/Viewport";
+import { restoreCurrentDocument, restoreUserLibrary, restoreViewSettings } from "@/app/restoreState";
+import { createHistory } from "@/app/history";
+import { loadJSON, loadText, saveJSON } from "@/app/persist";
+import { download, slug } from "@/app/filename";
+import { mapProgress, type ExportProgress } from "@/app/exportProgress";
+import { prepareImport, type PreparedImport } from "@/app/importMaterial";
+import { readImportFile } from "@/app/importLimits";
 import GraphEditor from "@/ui/GraphEditor";
 import { Inspector, Library } from "@/ui/panels";
 import ViewportPanel from "@/ui/ViewportPanel";
+import ImportReview from "@/ui/ImportReview";
 
 const LS_DOC = "procmat.doc.v1";
 const LS_USER = "procmat.user.v1";
 const LS_VIEW = "procmat.view.v1";
 
-function load<T>(key: string): T | null {
-  try {
-    const s = localStorage.getItem(key);
-    return s ? (JSON.parse(s) as T) : null;
-  } catch {
-    return null;
-  }
-}
-function download(blob: Blob, name: string) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-}
-const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, "_").replace(/^_|_$/g, "") || "material";
-
 export default function App() {
   const presets = useMemo(() => getPresets(), []);
-  const initial = useMemo(() => {
-    const saved = load<MaterialDoc>(LS_DOC);
-    if (saved) {
-      try {
-        return normalizeDoc(saved);
-      } catch {
-        /* ignore */
-      }
-    }
-    return cloneDoc(presets.find((p) => p.id === "wood_oak") ?? presets[0]);
-  }, [presets]);
-
+  const [restoredDoc] = useState(() => {
+    const text = loadText(LS_DOC);
+    return {
+      ...restoreCurrentDocument(text, cloneDoc(presets.find((p) => p.id === "wood_oak") ?? presets[0])),
+      hadSaved: text !== null,
+    };
+  });
+  const initial = restoredDoc.doc;
   const [doc, setDoc] = useState<MaterialDoc>(initial);
+  const initialDoc = useRef(doc);
+  const documentChanged = useRef(false);
+  const [documentRecovery, setDocumentRecovery] = useState(restoredDoc.recovery);
   const docRef = useRef(doc);
-  const past = useRef<MaterialDoc[]>([]);
-  const future = useRef<MaterialDoc[]>([]);
-  const last = useRef<{ key?: string; t: number }>({ t: 0 });
-  const [, bump] = useState(0);
+  const hist = useRef(createHistory<MaterialDoc>());
+  // кнопки undo/redo читают состояние истории через state (не через ref в рендере)
+  const [histState, setHistState] = useState({ canUndo: false, canRedo: false });
+  const syncHist = useCallback(
+    () => setHistState({ canUndo: hist.current.canUndo(), canRedo: hist.current.canRedo() }),
+    [],
+  );
   const [selected, setSelected] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; out: string; kind: "float" | "color" | "uv" } | null>(null);
-  const [settings, setSettings] = useState<ViewSettings>(() => ({ ...DEFAULT_VIEW, ...(load<Partial<ViewSettings>>(LS_VIEW) ?? {}), view: "final" }));
-  const [user, setUser] = useState<MaterialDoc[]>(() => {
-    const u = load<MaterialDoc[]>(LS_USER) ?? [];
-    return u.flatMap((d) => {
-      try {
-        return [normalizeDoc(d)];
-      } catch {
-        return [];
-      }
-    });
-  });
+  const [settings, setSettings] = useState<ViewSettings>(() => restoreViewSettings(loadJSON<unknown>(LS_VIEW, null), DEFAULT_VIEW));
+  const [restoredUser] = useState(() => restoreUserLibrary(loadText(LS_USER)));
+  const [user, setUser] = useState<MaterialDoc[]>(restoredUser.docs);
+  const [recoveryData, setRecoveryData] = useState(restoredUser.recovery);
+  // Не перезаписывать исходную библиотеку при открытии: повреждённые записи могут понадобиться для восстановления.
+  const initialUser = useRef(user);
   const [info, setInfo] = useState<BakeInfo>({ ms: 0, error: null });
   const [exportSize, setExportSize] = useState(2048);
-  const [busy, setBusy] = useState(false);
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
+  const exporting = useRef(false);
   const [toast, setToast] = useState("");
+  const [pendingImport, setPendingImport] = useState<PreparedImport | null>(null);
   const [split, setSplit] = useState(0.55);
   const vp = useRef<Viewport | null>(null);
-  const rng = useRef(makeRng((Math.random() * 2 ** 32) >>> 0));
+  // RNG создалится лениво при первом действии (не в рендере — правило чистоты React)
+  const rngRef = useRef<ReturnType<typeof makeRng> | null>(null);
+  const rng = useCallback(() => (rngRef.current ??= makeRng((Math.random() * 2 ** 32) >>> 0)), []);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const say = useCallback((m: string) => {
@@ -75,14 +67,9 @@ export default function App() {
   }, []);
 
   const commit = useCallback((next: MaterialDoc, key?: string) => {
-    const now = Date.now();
-    if (!(key && last.current.key === key && now - last.current.t < 700)) {
-      past.current.push(docRef.current);
-      if (past.current.length > 120) past.current.shift();
-    }
-    last.current = { key, t: now };
-    future.current = [];
+    hist.current.push(docRef.current, key);
     docRef.current = next;
+    setHistState({ canUndo: true, canRedo: false });
     setDoc(next);
   }, []);
 
@@ -96,53 +83,50 @@ export default function App() {
   );
 
   const undo = useCallback(() => {
-    const p = past.current.pop();
-    if (!p) return;
-    future.current.push(docRef.current);
-    docRef.current = p;
-    last.current = { t: 0 };
-    setDoc(p);
-    bump((x) => x + 1);
-  }, []);
+    const prev = hist.current.undo(docRef.current);
+    if (!prev) return;
+    docRef.current = prev;
+    syncHist();
+    setDoc(prev);
+  }, [syncHist]);
   const redo = useCallback(() => {
-    const n = future.current.pop();
-    if (!n) return;
-    past.current.push(docRef.current);
-    docRef.current = n;
-    last.current = { t: 0 };
-    setDoc(n);
-    bump((x) => x + 1);
-  }, []);
+    const next = hist.current.redo(docRef.current);
+    if (!next) return;
+    docRef.current = next;
+    syncHist();
+    setDoc(next);
+  }, [syncHist]);
 
-  const baseId = useRef(initial.id);
+  const [baseId, setBaseId] = useState(initial.id);
   const loadMaterial = useCallback(
     (d: MaterialDoc, vary = false) => {
-      const next = vary ? varyDoc(d, rng.current, 1) : cloneDoc(d);
-      baseId.current = d.id;
+      const next = vary ? varyDoc(d, rng(), 1) : cloneDoc(d);
+      setBaseId(d.id);
       setSelected(null);
       setPreview(null);
       commit(next);
     },
-    [commit],
+    [commit, rng],
   );
   const variation = useCallback(() => {
-    const next = varyDoc(docRef.current, rng.current, 1);
+    const next = varyDoc(docRef.current, rng(), 1);
     commit(next);
-  }, [commit]);
+  }, [commit, rng]);
   const randomMaterial = useCallback(() => {
     const pool = presets.filter((p) => p.id !== docRef.current.id);
-    loadMaterial(pool[Math.floor(rng.current.next() * pool.length)], true);
-  }, [presets, loadMaterial]);
+    loadMaterial(pool[Math.floor(rng().next() * pool.length)], true);
+  }, [presets, loadMaterial, rng]);
 
   // hotkeys
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA") return;
+      if (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "z") {
         e.preventDefault();
-        e.shiftKey ? redo() : undo();
+        if (e.shiftKey) redo();
+        else undo();
       } else if (mod && e.key.toLowerCase() === "y") {
         e.preventDefault();
         redo();
@@ -153,13 +137,20 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [undo, redo, variation, randomMaterial]);
 
-  // persistence
+  // persistence (ошибки квоты не должны ронять приложение)
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem(LS_DOC, JSON.stringify(doc)), 500);
+    // Существующая строка не перезаписывается при открытии, даже если закрыть предупреждение.
+    if (restoredDoc.hadSaved && !documentChanged.current) {
+      if (doc === initialDoc.current) return;
+      documentChanged.current = true;
+    }
+    const t = setTimeout(() => void saveJSON(LS_DOC, doc), 500);
     return () => clearTimeout(t);
-  }, [doc]);
-  useEffect(() => localStorage.setItem(LS_USER, JSON.stringify(user)), [user]);
-  useEffect(() => localStorage.setItem(LS_VIEW, JSON.stringify(settings)), [settings]);
+  }, [doc, restoredDoc.hadSaved]);
+  useEffect(() => {
+    if (user !== initialUser.current) saveJSON(LS_USER, user);
+  }, [user]);
+  useEffect(() => void saveJSON(LS_VIEW, settings), [settings]);
 
   // сигнатура содержимого (без позиций нод) — чтобы не перезапекать при перемещении
   const sig = useMemo(() => JSON.stringify([doc.phys, doc.nodes.map((n) => [n.id, n.type, n.params, n.inputs])]), [doc]);
@@ -184,10 +175,23 @@ export default function App() {
 
   // ---- действия ----
   const saveUser = () => {
-    const c = cloneDoc(docRef.current);
+    const cur = docRef.current;
+    if (user.some((u) => u.id === cur.id)) {
+      // уже сохранён — обновляем на месте, без дубликатов
+      const updated = cloneDoc(cur);
+      updated.category = "Мои";
+      setUser((u) => u.map((x) => (x.id === cur.id ? updated : x)));
+      say("Обновлено в «Мои»");
+      return;
+    }
+    const c = cloneDoc(cur);
     c.id = "user_" + Date.now().toString(36);
     c.category = "Мои";
     setUser((u) => [c, ...u]);
+    // синхронизируем живой документ, чтобы следующее сохранение обновляло ту же запись
+    setBaseId(c.id);
+    docRef.current = { ...cur, id: c.id, category: "Мои" };
+    setDoc(docRef.current);
     say("Сохранено в «Мои»");
   };
   const exportJson = () => {
@@ -200,38 +204,53 @@ export default function App() {
     await navigator.clipboard.writeText(JSON.stringify(docRef.current, null, 2));
     say("JSON скопирован");
   };
+  const applyImport = (prepared: PreparedImport) => {
+    if (prepared.isLibrary) {
+      const seen = new Set<string>();
+      const fresh = prepared.docs.filter((d) => {
+        if (presets.some((p) => p.id === d.id) || seen.has(d.id)) return false;
+        seen.add(d.id);
+        return true;
+      }).map((d) => ({ ...d, category: d.category || "Мои" }));
+      if (fresh.length) setUser((u) => [...fresh, ...u.filter((x) => !seen.has(x.id))]);
+      if (prepared.docs[0]) loadMaterial(prepared.docs[0]);
+      say(`Импортировано материалов: ${prepared.docs.length}`);
+    } else {
+      loadMaterial(prepared.docs[0]);
+      say("Материал загружен");
+    }
+  };
   const importText = (text: string) => {
     try {
-      const j = JSON.parse(text);
-      if (Array.isArray(j)) {
-        const docs = j.map((x) => normalizeDoc(x));
-        const fresh = docs.filter((d) => !presets.some((p) => p.id === d.id)).map((d) => ({ ...d, category: d.category || "Мои" }));
-        if (fresh.length) setUser((u) => [...fresh, ...u.filter((x) => !fresh.some((f) => f.id === x.id))]);
-        if (docs[0]) loadMaterial(docs[0]);
-        say(`Импортировано материалов: ${docs.length}`);
-      } else {
-        loadMaterial(normalizeDoc(j));
-        say("Материал загружен");
-      }
+      const prepared = prepareImport(text, new Set(presets.map((p) => p.id)), new Set(user.map((u) => u.id)));
+      if (prepared.warningCount) setPendingImport(prepared);
+      else applyImport(prepared);
     } catch (e) {
-      say("Ошибка импорта: " + (e as Error).message);
+      say("Ошибка импорта: " + (e instanceof Error ? e.message : String(e)));
     }
   };
   const exportZip = async () => {
-    if (!vp.current) return;
-    setBusy(true);
+    const viewport = vp.current;
+    if (!viewport || exporting.current) return;
+    exporting.current = true;
+    const size = exportSize;
+    setExportProgress({ stage: "baking" });
     try {
+      const d = cloneDoc(docRef.current);
       await new Promise((r) => setTimeout(r, 30));
-      const files = await vp.current.exportMaps(exportSize);
+      const files = await viewport.exportMaps(size, d, (progress) => setExportProgress(mapProgress(progress)));
+      setExportProgress({ stage: "zip", total: files.length });
       const zip = new JSZip();
-      const d = docRef.current;
       files.forEach((f) => zip.file(f.name, f.blob));
       zip.file("material.procmat.json", JSON.stringify(d, null, 2));
-      download(await zip.generateAsync({ type: "blob" }), `${slug(d.name)}_${exportSize}.zip`);
+      download(await zip.generateAsync({ type: "blob" }), `${slug(d.name)}_${size}.zip`);
+      say("Экспорт ZIP завершён");
     } catch (e) {
       say("Ошибка экспорта: " + (e as Error).message);
+    } finally {
+      exporting.current = false;
+      setExportProgress(null);
     }
-    setBusy(false);
   };
   const screenshot = async () => {
     if (!vp.current) return;
@@ -242,14 +261,39 @@ export default function App() {
 
   return (
     <div className="grid h-full" style={{ gridTemplateRows: "44px 1fr", gridTemplateColumns: "224px 1fr 268px" }}>
+      {pendingImport && (
+        <ImportReview report={pendingImport} onCancel={() => setPendingImport(null)} onConfirm={() => { applyImport(pendingImport); setPendingImport(null); }} />
+      )}
+      {(documentRecovery !== null || recoveryData !== null) && (
+        <div className="fixed bottom-4 right-4 z-50 flex max-h-[calc(100vh-32px)] w-[min(360px,calc(100vw-32px))] flex-col gap-2 overflow-y-auto">
+          {documentRecovery !== null && (
+            <div role="alert" className="rounded border border-[#9f7444] bg-[#25201a] p-3 text-[12px] text-[#f3e4c9] shadow-xl">
+              <p>Сохранённый материал исправлен или недоступен. Изменение материала или выбор другого заменит исходную запись; сначала можно скачать её для восстановления.</p>
+              <div className="mt-2 flex gap-2">
+                <button className="btn" onClick={() => download(new Blob([documentRecovery], { type: "application/json" }), "procmat-document-recovery.json")}>Скачать исходный материал</button>
+                <button className="btn" aria-label="Закрыть предупреждение о материале" onClick={() => setDocumentRecovery(null)}>Закрыть</button>
+              </div>
+            </div>
+          )}
+          {recoveryData !== null && (
+            <div role="alert" className="rounded border border-[#9f7444] bg-[#25201a] p-3 text-[12px] text-[#f3e4c9] shadow-xl">
+              <p>Часть сохранённой библиотеки исправлена или недоступна. Изменение «Мои» заменит исходную запись; сначала можно скачать её для восстановления.</p>
+              <div className="mt-2 flex gap-2">
+                <button className="btn" onClick={() => download(new Blob([recoveryData], { type: "application/json" }), "procmat-library-recovery.json")}>Скачать исходные данные</button>
+                <button className="btn" aria-label="Закрыть предупреждение о библиотеке" onClick={() => setRecoveryData(null)}>Закрыть</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       {/* HEADER */}
       <header className="col-span-3 flex items-center gap-2 border-b border-[#26262a] bg-[#131315] px-3">
         <div className="mr-2 flex items-baseline gap-2">
           <span className="text-[13px] font-bold tracking-[0.28em] text-white">PROCMAT</span>
           <span className="text-[10px] text-[#55555c]">procedural materials</span>
         </div>
-        <button className="btn" onClick={undo} disabled={!past.current.length} title="Ctrl+Z">↶</button>
-        <button className="btn" onClick={redo} disabled={!future.current.length} title="Ctrl+Shift+Z">↷</button>
+        <button className="btn" onClick={undo} disabled={!histState.canUndo} title="Ctrl+Z">↶</button>
+        <button className="btn" onClick={redo} disabled={!histState.canRedo} title="Ctrl+Shift+Z">↷</button>
         <div className="mx-1 h-5 w-px bg-[#26262a]" />
         <button className="btn primary" onClick={variation} title="V — новая вариация текущего материала">Вариация</button>
         <button className="btn primary" onClick={randomMaterial} title="R — случайный материал со случайной вариацией">Случайный материал</button>
@@ -270,13 +314,19 @@ export default function App() {
           accept=".json,application/json"
           hidden
           onChange={async (e) => {
-            const f = e.target.files?.[0];
-            if (f) importText(await f.text());
-            e.target.value = "";
+            const input = e.currentTarget;
+            const f = input.files?.[0];
+            try {
+              if (f) importText(await readImportFile(f));
+            } catch (error) {
+              say("Ошибка импорта: " + (error instanceof Error ? error.message : String(error)));
+            } finally {
+              input.value = "";
+            }
           }}
         />
         <div className="ml-auto flex min-w-0 items-center gap-3 text-[10px] text-[#8a8a92]">
-          {toast && <span className="text-white">{toast}</span>}
+          <span role="status" aria-live="polite" aria-atomic="true" className="text-white">{toast}</span>
           {info.error ? (
             <span className="max-w-[420px] truncate text-[#ff7b72]" title={info.error}>
               Ошибка шейдера: {info.error.split("\n")[0]}
@@ -291,7 +341,7 @@ export default function App() {
 
       {/* LIBRARY */}
       <aside className="min-h-0 border-r border-[#26262a] bg-[#131315]">
-        <Library presets={presets} user={user} currentId={baseId.current === doc.id ? doc.id : baseId.current} onPick={(d) => loadMaterial(d)} onDeleteUser={(id) => setUser((u) => u.filter((x) => x.id !== id))} />
+        <Library presets={presets} user={user} currentId={baseId} onPick={(d) => loadMaterial(d)} onDeleteUser={(id) => setUser((u) => u.filter((x) => x.id !== id))} />
       </aside>
 
       {/* CENTER */}
@@ -323,7 +373,7 @@ export default function App() {
           }}
         />
         <div className="min-h-0 flex-1">
-          <GraphEditor doc={doc} selected={selected} previewId={preview?.id ?? null} onSelect={setSelected} onEdit={edit} onPreview={onPreview} />
+          <GraphEditor doc={doc} selected={selected} previewId={preview?.id ?? null} onSelect={setSelected} onEdit={edit} onPreview={onPreview} onError={say} />
         </div>
       </main>
 
@@ -340,7 +390,7 @@ export default function App() {
           onExportJson={exportJson}
           onCopyJson={copyJson}
           onScreenshot={screenshot}
-          busy={busy}
+          exportProgress={exportProgress}
         />
       </aside>
     </div>
