@@ -6,6 +6,7 @@ import { restoreCurrentDocument, restoreUserLibrary, restoreViewSettings } from 
 import { createHistory } from "@/app/history";
 import { loadJSON, loadText, saveJSON } from "@/app/persist";
 import { EMPTY_SAVE_FAILURES, recordSaveResult, saveFailureLabels, type SaveArea, type SaveFailures } from "@/app/storageStatus";
+import { PendingSave } from "@/app/pendingSave";
 import { download, slug } from "@/app/filename";
 import { mapProgress, type ExportProgress } from "@/app/exportProgress";
 import { prepareImport, type PreparedImport } from "@/app/importMaterial";
@@ -55,6 +56,8 @@ export default function App() {
   const exporting = useRef(false);
   const [toast, setToast] = useState("");
   const [saveFailures, setSaveFailures] = useState<SaveFailures>({ ...EMPTY_SAVE_FAILURES });
+  const [pendingDoc] = useState(() => new PendingSave<MaterialDoc>());
+  const lastSavedDoc = useRef<MaterialDoc | null>(null);
   const [pendingImport, setPendingImport] = useState<PreparedImport | null>(null);
   const [split, setSplit] = useState(0.55);
   const vp = useRef<Viewport | null>(null);
@@ -68,12 +71,19 @@ export default function App() {
     setTimeout(() => setToast((t) => (t === m ? "" : t)), 2200);
   }, []);
 
+  // Отмечаем правку синхронно в обработчике: событие ухода может прийти до React effect.
+  const queueDocument = useCallback((next: MaterialDoc) => {
+    documentChanged.current = true;
+    docRef.current = next;
+    pendingDoc.stage(next);
+    setDoc(next);
+  }, [pendingDoc]);
+
   const commit = useCallback((next: MaterialDoc, key?: string) => {
     hist.current.push(docRef.current, key);
-    docRef.current = next;
     setHistState({ canUndo: true, canRedo: false });
-    setDoc(next);
-  }, []);
+    queueDocument(next);
+  }, [queueDocument]);
 
   const edit = useCallback(
     (fn: (d: MaterialDoc) => void, key?: string) => {
@@ -87,17 +97,15 @@ export default function App() {
   const undo = useCallback(() => {
     const prev = hist.current.undo(docRef.current);
     if (!prev) return;
-    docRef.current = prev;
+    queueDocument(prev);
     syncHist();
-    setDoc(prev);
-  }, [syncHist]);
+  }, [queueDocument, syncHist]);
   const redo = useCallback(() => {
     const next = hist.current.redo(docRef.current);
     if (!next) return;
-    docRef.current = next;
+    queueDocument(next);
     syncHist();
-    setDoc(next);
-  }, [syncHist]);
+  }, [queueDocument, syncHist]);
 
   const [baseId, setBaseId] = useState(initial.id);
   const loadMaterial = useCallback(
@@ -140,10 +148,20 @@ export default function App() {
   }, [undo, redo, variation, randomMaterial]);
 
   // Ошибка каждого ключа отслеживается независимо и не скрывается успехом других ключей.
-  const persist = useCallback((area: SaveArea, key: string, value: unknown) => {
+  const persist = useCallback((area: SaveArea, key: string, value: unknown): boolean => {
     const saved = saveJSON(key, value);
     setSaveFailures((previous) => recordSaveResult(previous, area, saved));
+    return saved;
   }, []);
+  const persistDocument = useCallback((value: MaterialDoc): boolean => {
+    const saved = persist("document", LS_DOC, value);
+    if (saved) {
+      lastSavedDoc.current = value;
+      pendingDoc.markSaved(value);
+    }
+    return saved;
+  }, [pendingDoc, persist]);
+  const flushDocument = useCallback(() => pendingDoc.flush(persistDocument), [pendingDoc, persistDocument]);
 
   // persistence (ошибки квоты не должны ронять приложение)
   useEffect(() => {
@@ -152,15 +170,45 @@ export default function App() {
       if (doc === initialDoc.current) return;
       documentChanged.current = true;
     }
-    const t = setTimeout(() => persist("document", LS_DOC, doc), 500);
+    if (lastSavedDoc.current === doc) {
+      pendingDoc.markSaved(doc);
+      return;
+    }
+    pendingDoc.stage(doc);
+    const t = setTimeout(flushDocument, 500);
     return () => clearTimeout(t);
-  }, [doc, restoredDoc.hadSaved, persist]);
+  }, [doc, restoredDoc.hadSaved, pendingDoc, flushDocument]);
   useEffect(() => {
     if (user !== initialUser.current) persist("library", LS_USER, user);
   }, [user, persist]);
   // Результат внешней записи необходим для предупреждения об ошибке квоты/доступа.
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => persist("view", LS_VIEW, settings), [settings, persist]);
+  useEffect(() => { persist("view", LS_VIEW, settings); }, [settings, persist]);
+
+  useEffect(() => {
+    const onHidden = () => { if (document.visibilityState === "hidden") flushDocument(); };
+    const onPageHide = () => { flushDocument(); };
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!flushDocument()) {
+        // Браузер может проигнорировать запрос диалога (например, без взаимодействия пользователя).
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    // Подписка существует лишь пока запись ожидает сохранения — не блокируем bfcache постоянно.
+    const unsubscribe = pendingDoc.subscribe((pending) => {
+      if (pending) window.addEventListener("beforeunload", onBeforeUnload);
+      else window.removeEventListener("beforeunload", onBeforeUnload);
+    });
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [pendingDoc, flushDocument]);
 
   // сигнатура содержимого (без позиций нод) — чтобы не перезапекать при перемещении
   const sig = useMemo(() => JSON.stringify([doc.phys, doc.nodes.map((n) => [n.id, n.type, n.params, n.inputs])]), [doc]);
@@ -200,8 +248,7 @@ export default function App() {
     setUser((u) => [c, ...u]);
     // синхронизируем живой документ, чтобы следующее сохранение обновляло ту же запись
     setBaseId(c.id);
-    docRef.current = { ...cur, id: c.id, category: "Мои" };
-    setDoc(docRef.current);
+    queueDocument({ ...cur, id: c.id, category: "Мои" });
     say("Добавлено в «Мои»");
   };
   const exportJson = () => {
@@ -271,7 +318,7 @@ export default function App() {
   const failedAreas = saveFailureLabels(saveFailures);
   const retryFailedSaves = () => {
     // Не трогаем другие ключи: там могут оставаться повреждённые исходные записи.
-    if (saveFailures.document) persist("document", LS_DOC, doc);
+    if (saveFailures.document) persistDocument(doc);
     if (saveFailures.library) persist("library", LS_USER, user);
     if (saveFailures.view) persist("view", LS_VIEW, settings);
   };

@@ -22,7 +22,8 @@
  * для пределов импорта: npm run test:anim -- --import-limits;
  * для восстановления сохранений: npm run test:anim -- --restore-state;
  * для восстановления текущего материала: npm run test:anim -- --restore-doc;
- * для отказов localStorage: npm run test:anim -- --storage-failures
+ * для отказов localStorage: npm run test:anim -- --storage-failures;
+ * для отложенного сохранения: npm run test:anim -- --pending-save
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -50,6 +51,7 @@ const importLimits = process.argv.includes("--import-limits");
 const restoreState = process.argv.includes("--restore-state");
 const restoreDoc = process.argv.includes("--restore-doc");
 const storageFailures = process.argv.includes("--storage-failures");
+const pendingSave = process.argv.includes("--pending-save");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -228,10 +230,10 @@ try {
   page.setDefaultTimeout(15_000);
   // малое разрешение бейка: под SwiftShader перебейк на кадр должен быть дешёвым
   const staticEmbers = embers || bloom || sceneSmoke || toneMapping || viewTiling ? JSON.parse(await readFile(path.join(root, "tests/visual/fixtures/embers-static.json"), "utf8")) : null;
-  const recoveryMaterial = restoreState || restoreDoc || storageFailures ? { ...JSON.parse(await readFile(path.join(root, "materials/wood_oak.json"), "utf8")), id: "recovered", name: "Восстановленный материал", category: "Мои" } : null;
-  const recoveryRaw = restoreState || restoreDoc || storageFailures ? JSON.stringify([recoveryMaterial, null, { nope: true }]) : null;
-  const documentRaw = restoreDoc || storageFailures ? '{"данные": [некорректно' : null;
-  await page.evaluateOnNewDocument((sceneTest, oldDoc, captureDownload, recovery, damagedDocument) => {
+  const recoveryMaterial = restoreState || restoreDoc || storageFailures || pendingSave ? { ...JSON.parse(await readFile(path.join(root, "materials/wood_oak.json"), "utf8")), id: "recovered", name: "Восстановленный материал", category: "Мои" } : null;
+  const recoveryRaw = restoreState || restoreDoc || storageFailures || pendingSave ? JSON.stringify([recoveryMaterial, null, { nope: true }]) : null;
+  const documentRaw = restoreDoc || storageFailures || pendingSave ? '{"данные": [некорректно' : null;
+  const initScript = await page.evaluateOnNewDocument((sceneTest, oldDoc, captureDownload, recovery, damagedDocument) => {
     try {
       localStorage.setItem("procmat.view.v1", JSON.stringify(sceneTest || oldDoc ? { resolution: 256, playing: false, sceneSparks: false, sceneBloom: false, sceneSmoke: false } : { resolution: 256, playing: false }));
       if (oldDoc) localStorage.setItem("procmat.doc.v1", JSON.stringify(oldDoc));
@@ -273,6 +275,92 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (pendingSave) {
+    await page.waitForSelector('button[aria-label="Закрыть предупреждение о материале"]');
+    await page.evaluate(() => {
+      const setTimer = window.setTimeout.bind(window);
+      window.setTimeout = (fn, ms, ...args) => setTimer(fn, ms === 500 ? 60_000 : ms, ...args);
+      const setItem = window.Storage.prototype.setItem;
+      window.__docWrites = 0;
+      window.__blockDoc = false;
+      window.Storage.prototype.setItem = function (key, value) {
+        if (key === "procmat.doc.v1") {
+          window.__docWrites++;
+          if (window.__blockDoc) throw new Error("storage denied");
+        }
+        return setItem.call(this, key, value);
+      };
+    });
+    const raw = () => page.evaluate(() => [localStorage.getItem("procmat.doc.v1"), localStorage.getItem("procmat.user.v1")]);
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    if (JSON.stringify(await raw()) !== JSON.stringify([documentRaw, recoveryRaw]) || await page.evaluate(() => window.__docWrites) !== 0) fail("pagehide без правки изменил исходные данные");
+    const name = async (oldValue, newValue) => {
+      const focused = await page.evaluate((value) => {
+        const input = [...document.querySelectorAll("input")].find((el) => el.value === value);
+        if (!input) return false;
+        input.focus(); return true;
+      }, oldValue);
+      if (!focused) fail(`поле имени «${oldValue}» не найдено`);
+      await page.keyboard.down("Control"); await page.keyboard.press("KeyA"); await page.keyboard.up("Control");
+      await page.keyboard.type(newValue);
+      await sleep(250);
+    };
+    const immediate = await page.evaluate(() => {
+      const input = [...document.querySelectorAll("input")].find((el) => el.value === "Дуб");
+      if (!input) return null;
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+      setter.call(input, "Мгновенный уход");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      window.dispatchEvent(new Event("pagehide"));
+      try { return JSON.parse(localStorage.getItem("procmat.doc.v1"))?.name; } catch { return null; }
+    });
+    if (immediate !== "Мгновенный уход") fail("событие ухода до React effect не сохранило последнюю правку");
+    await sleep(250);
+    await name("Мгновенный уход", "Сохранить при скрытии");
+    if (JSON.parse((await raw())[0]).name !== "Мгновенный уход") fail("таймер не удержан или данные перезаписаны до события");
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    const afterHide = JSON.parse((await raw())[0]);
+    if (afterHide.name !== "Сохранить при скрытии" || (await raw())[1] !== recoveryRaw) fail("pagehide не сохранил документ или затронул библиотеку");
+    await name("Сохранить при скрытии", "Несохранённая правка");
+    await page.evaluate(() => {
+      window.__blockDoc = true;
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      delete document.visibilityState;
+    });
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Браузер не сохранил") && e.textContent.includes("текущий материал")));
+    if (JSON.parse((await raw())[0]).name !== "Сохранить при скрытии") fail("ошибка записи изменила сохранённую версию");
+    const blocked = await page.evaluate(() => {
+      const e = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    });
+    if (!blocked) fail("перед уходом не запрошено предупреждение о несохранённом документе");
+    await page.evaluate(() => { window.__blockDoc = false; });
+    await clickSeg(page, "Повторить сохранение");
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("procmat.doc.v1"))?.name === "Несохранённая правка");
+    const beforeNoOp = await page.evaluate(() => window.__docWrites);
+    const blockedAfterRetry = await page.evaluate(() => {
+      const e = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(e); window.dispatchEvent(new Event("pagehide"));
+      return e.defaultPrevented;
+    });
+    if (blockedAfterRetry || await page.evaluate(() => window.__docWrites) !== beforeNoOp) fail("успешный повтор не очистил ожидающее сохранение");
+    await name("Несохранённая правка", "Быстрый перезапуск");
+    if (JSON.parse((await raw())[0]).name !== "Несохранённая правка") fail("документ записан раньше проверки перезапуска");
+    await page.removeScriptToEvaluateOnNewDocument(initScript.identifier);
+    await page.reload({ waitUntil: "networkidle0", timeout: 60_000 });
+    await page.waitForSelector("canvas");
+    const afterReload = await page.evaluate(() => ({ name: JSON.parse(localStorage.getItem("procmat.doc.v1"))?.name, visible: [...document.querySelectorAll("input")].some((e) => e.value === "Быстрый перезапуск"), library: localStorage.getItem("procmat.user.v1") }));
+    if (afterReload.name !== "Быстрый перезапуск" || !afterReload.visible || afterReload.library !== recoveryRaw) fail("быстрый перезапуск не сохранил последнюю правку или изменил библиотеку");
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close();
+    vite.kill("SIGTERM");
+    console.log("✓ pending-save: pagehide, visibility, ошибка, beforeunload, повтор и быстрый перезапуск");
+    process.exit(0);
+  }
 
   if (storageFailures) {
     await page.waitForSelector('button[aria-label="Закрыть предупреждение о материале"]');
