@@ -5,6 +5,7 @@ import { DEFAULT_VIEW, type BakeInfo, type Viewport, type ViewSettings } from "@
 import { restoreCurrentDocument, restoreUserLibrary, restoreViewSettings } from "@/app/restoreState";
 import { createHistory } from "@/app/history";
 import { loadJSON, loadText, saveJSON } from "@/app/persist";
+import { EMPTY_SAVE_FAILURES, recordSaveResult, saveFailureLabels, type SaveArea, type SaveFailures } from "@/app/storageStatus";
 import { download, slug } from "@/app/filename";
 import { mapProgress, type ExportProgress } from "@/app/exportProgress";
 import { prepareImport, type PreparedImport } from "@/app/importMaterial";
@@ -53,6 +54,7 @@ export default function App() {
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const exporting = useRef(false);
   const [toast, setToast] = useState("");
+  const [saveFailures, setSaveFailures] = useState<SaveFailures>({ ...EMPTY_SAVE_FAILURES });
   const [pendingImport, setPendingImport] = useState<PreparedImport | null>(null);
   const [split, setSplit] = useState(0.55);
   const vp = useRef<Viewport | null>(null);
@@ -137,6 +139,12 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [undo, redo, variation, randomMaterial]);
 
+  // Ошибка каждого ключа отслеживается независимо и не скрывается успехом других ключей.
+  const persist = useCallback((area: SaveArea, key: string, value: unknown) => {
+    const saved = saveJSON(key, value);
+    setSaveFailures((previous) => recordSaveResult(previous, area, saved));
+  }, []);
+
   // persistence (ошибки квоты не должны ронять приложение)
   useEffect(() => {
     // Существующая строка не перезаписывается при открытии, даже если закрыть предупреждение.
@@ -144,13 +152,15 @@ export default function App() {
       if (doc === initialDoc.current) return;
       documentChanged.current = true;
     }
-    const t = setTimeout(() => void saveJSON(LS_DOC, doc), 500);
+    const t = setTimeout(() => persist("document", LS_DOC, doc), 500);
     return () => clearTimeout(t);
-  }, [doc, restoredDoc.hadSaved]);
+  }, [doc, restoredDoc.hadSaved, persist]);
   useEffect(() => {
-    if (user !== initialUser.current) saveJSON(LS_USER, user);
-  }, [user]);
-  useEffect(() => void saveJSON(LS_VIEW, settings), [settings]);
+    if (user !== initialUser.current) persist("library", LS_USER, user);
+  }, [user, persist]);
+  // Результат внешней записи необходим для предупреждения об ошибке квоты/доступа.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => persist("view", LS_VIEW, settings), [settings, persist]);
 
   // сигнатура содержимого (без позиций нод) — чтобы не перезапекать при перемещении
   const sig = useMemo(() => JSON.stringify([doc.phys, doc.nodes.map((n) => [n.id, n.type, n.params, n.inputs])]), [doc]);
@@ -192,7 +202,7 @@ export default function App() {
     setBaseId(c.id);
     docRef.current = { ...cur, id: c.id, category: "Мои" };
     setDoc(docRef.current);
-    say("Сохранено в «Мои»");
+    say("Добавлено в «Мои»");
   };
   const exportJson = () => {
     download(new Blob([JSON.stringify(docRef.current, null, 2)], { type: "application/json" }), `${slug(docRef.current.name)}.procmat.json`);
@@ -258,14 +268,31 @@ export default function App() {
   };
 
   const dragSplit = useRef<{ y: number; s: number; h: number } | null>(null);
+  const failedAreas = saveFailureLabels(saveFailures);
+  const retryFailedSaves = () => {
+    // Не трогаем другие ключи: там могут оставаться повреждённые исходные записи.
+    if (saveFailures.document) persist("document", LS_DOC, doc);
+    if (saveFailures.library) persist("library", LS_USER, user);
+    if (saveFailures.view) persist("view", LS_VIEW, settings);
+  };
 
   return (
     <div className="grid h-full" style={{ gridTemplateRows: "44px 1fr", gridTemplateColumns: "224px 1fr 268px" }}>
       {pendingImport && (
         <ImportReview report={pendingImport} onCancel={() => setPendingImport(null)} onConfirm={() => { applyImport(pendingImport); setPendingImport(null); }} />
       )}
-      {(documentRecovery !== null || recoveryData !== null) && (
+      {(documentRecovery !== null || recoveryData !== null || failedAreas.length > 0) && (
         <div className="fixed bottom-4 right-4 z-50 flex max-h-[calc(100vh-32px)] w-[min(360px,calc(100vw-32px))] flex-col gap-2 overflow-y-auto">
+          {failedAreas.length > 0 && (
+            <div role="alert" className="rounded border border-[#df776a] bg-[#2a1d1b] p-3 text-[12px] text-[#ffdfd9] shadow-xl">
+              <p>Браузер не сохранил: {failedAreas.join(", ")}. Данные доступны только в этой вкладке и могут пропасть при закрытии. Скачайте копию или повторите сохранение после освобождения места / разрешения доступа.</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {saveFailures.document && <button className="btn" onClick={() => download(new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" }), `${slug(doc.name)}.procmat.json`)}>Скачать текущий материал</button>}
+                {saveFailures.library && <button className="btn" onClick={() => download(new Blob([JSON.stringify(user, null, 2)], { type: "application/json" }), "procmat-my-library.json")}>Скачать «Мои»</button>}
+                <button className="btn" onClick={retryFailedSaves}>Повторить сохранение</button>
+              </div>
+            </div>
+          )}
           {documentRecovery !== null && (
             <div role="alert" className="rounded border border-[#9f7444] bg-[#25201a] p-3 text-[12px] text-[#f3e4c9] shadow-xl">
               <p>Сохранённый материал исправлен или недоступен. Изменение материала или выбор другого заменит исходную запись; сначала можно скачать её для восстановления.</p>

@@ -21,7 +21,8 @@
  * для времени предпросмотра нод: npm run test:anim -- --node-preview;
  * для пределов импорта: npm run test:anim -- --import-limits;
  * для восстановления сохранений: npm run test:anim -- --restore-state;
- * для восстановления текущего материала: npm run test:anim -- --restore-doc
+ * для восстановления текущего материала: npm run test:anim -- --restore-doc;
+ * для отказов localStorage: npm run test:anim -- --storage-failures
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -48,6 +49,7 @@ const nodePreview = process.argv.includes("--node-preview");
 const importLimits = process.argv.includes("--import-limits");
 const restoreState = process.argv.includes("--restore-state");
 const restoreDoc = process.argv.includes("--restore-doc");
+const storageFailures = process.argv.includes("--storage-failures");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -226,9 +228,9 @@ try {
   page.setDefaultTimeout(15_000);
   // малое разрешение бейка: под SwiftShader перебейк на кадр должен быть дешёвым
   const staticEmbers = embers || bloom || sceneSmoke || toneMapping || viewTiling ? JSON.parse(await readFile(path.join(root, "tests/visual/fixtures/embers-static.json"), "utf8")) : null;
-  const recoveryMaterial = restoreState || restoreDoc ? { ...JSON.parse(await readFile(path.join(root, "materials/wood_oak.json"), "utf8")), id: "recovered", name: "Восстановленный материал", category: "Мои" } : null;
-  const recoveryRaw = restoreState || restoreDoc ? JSON.stringify([recoveryMaterial, null, { nope: true }]) : null;
-  const documentRaw = restoreDoc ? '{"данные": [некорректно' : null;
+  const recoveryMaterial = restoreState || restoreDoc || storageFailures ? { ...JSON.parse(await readFile(path.join(root, "materials/wood_oak.json"), "utf8")), id: "recovered", name: "Восстановленный материал", category: "Мои" } : null;
+  const recoveryRaw = restoreState || restoreDoc || storageFailures ? JSON.stringify([recoveryMaterial, null, { nope: true }]) : null;
+  const documentRaw = restoreDoc || storageFailures ? '{"данные": [некорректно' : null;
   await page.evaluateOnNewDocument((sceneTest, oldDoc, captureDownload, recovery, damagedDocument) => {
     try {
       localStorage.setItem("procmat.view.v1", JSON.stringify(sceneTest || oldDoc ? { resolution: 256, playing: false, sceneSparks: false, sceneBloom: false, sceneSmoke: false } : { resolution: 256, playing: false }));
@@ -248,7 +250,7 @@ try {
     } catch {
       /* приватный режим и т.п. */
     }
-  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive || toneMapping || viewTiling || restoreState || restoreDoc, recoveryRaw, documentRaw);
+  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive || toneMapping || viewTiling || restoreState || restoreDoc || storageFailures, recoveryRaw, documentRaw);
   const errors = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
@@ -271,6 +273,82 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (storageFailures) {
+    await page.waitForSelector('button[aria-label="Закрыть предупреждение о материале"]');
+    await page.evaluate(() => {
+      const original = window.Storage.prototype.setItem;
+      window.__blockedStorage = ["procmat.view.v1"];
+      window.Storage.prototype.setItem = function (key, value) {
+        if (window.__blockedStorage.includes(key)) throw new Error("simulated quota failure");
+        return original.call(this, key, value);
+      };
+    });
+    const saveWarning = () => page.evaluate(() => [...document.querySelectorAll('[role="alert"]')].map((e) => e.textContent).find((t) => t.includes("Браузер не сохранил")) || "");
+    const waitWarning = (part) => page.waitForFunction((text) => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Браузер не сохранил") && e.textContent.includes(text)), {}, part);
+    const savedRaw = () => page.evaluate(() => [localStorage.getItem("procmat.doc.v1"), localStorage.getItem("procmat.user.v1")]);
+    await clickSeg(page, "Куб");
+    await waitWarning("настройки вида");
+    await page.evaluate(() => { window.__blockedStorage = []; });
+    await clickSeg(page, "Повторить сохранение");
+    await page.waitForFunction(() => ![...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Браузер не сохранил")));
+    if (JSON.stringify(await savedRaw()) !== JSON.stringify([documentRaw, recoveryRaw])) fail("повтор настроек изменил исходные документ или библиотеку");
+    await page.evaluate(() => { window.__blockedStorage = ["procmat.doc.v1", "procmat.user.v1", "procmat.view.v1"]; });
+    const focused = await page.evaluate(() => {
+      const input = [...document.querySelectorAll("input")].find((el) => el.value === "Дуб");
+      if (!input) return false;
+      input.focus();
+      return true;
+    });
+    if (!focused) fail("поле имени материала не найдено");
+    await page.keyboard.down("Control"); await page.keyboard.press("KeyA"); await page.keyboard.up("Control");
+    await page.keyboard.type("Материал без сохранения");
+    await clickSeg(page, "В «Мои»");
+    await clickSeg(page, "Шар");
+    await waitWarning("текущий материал");
+    await waitWarning("библиотека «Мои»");
+    await waitWarning("настройки вида");
+    if (JSON.stringify(await savedRaw()) !== JSON.stringify([documentRaw, recoveryRaw])) fail("неудачная запись изменила сохранённые исходники");
+    await race(page.screenshot({ path: path.join(artifacts, "storage-failures.png") }), 15_000, "снимок ошибки сохранения на паузе");
+    await clickSeg(page, "Скачать текущий материал");
+    const downloadedDoc = await page.evaluate(async () => JSON.parse(await window.__lastDownloadBlob.text()));
+    if (downloadedDoc.name !== "Материал без сохранения") fail("копия не содержит текущий материал");
+    await clickSeg(page, "Скачать «Мои»");
+    const downloadedLibrary = await page.evaluate(async () => JSON.parse(await window.__lastDownloadBlob.text()));
+    if (downloadedLibrary.length !== 2 || !downloadedLibrary.some((d) => d.name === downloadedDoc.name) || !downloadedLibrary.some((d) => d.id === "recovered")) fail("копия библиотеки не содержит актуальные материалы");
+    await page.evaluate(() => { window.__blockedStorage = ["procmat.user.v1", "procmat.view.v1"]; });
+    await clickSeg(page, "Повторить сохранение");
+    await page.waitForFunction(() => { try { return JSON.parse(localStorage.getItem("procmat.doc.v1"))?.name === "Материал без сохранения"; } catch { return false; } });
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Браузер не сохранил") && !e.textContent.includes("текущий материал") && e.textContent.includes("библиотека «Мои»") && e.textContent.includes("настройки вида")));
+    if (!(await saveWarning()).includes("библиотека «Мои»")) fail("успешная запись документа скрыла остальные ошибки");
+    await page.evaluate(() => { window.__blockedStorage = []; });
+    await clickSeg(page, "Повторить сохранение");
+    await page.waitForFunction(() => ![...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Браузер не сохранил")));
+    const saved = await page.evaluate(() => ({ doc: JSON.parse(localStorage.getItem("procmat.doc.v1")), user: JSON.parse(localStorage.getItem("procmat.user.v1")), view: JSON.parse(localStorage.getItem("procmat.view.v1")) }));
+    if (saved.doc.name !== downloadedDoc.name || saved.user.length !== 2 || saved.view.shape !== "sphere") fail("повтор не сохранил актуальные данные");
+    await page.close();
+    const second = await browser.newPage();
+    second.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+    await second.goto(URL_, { waitUntil: "networkidle0", timeout: 60_000 });
+    await second.waitForSelector("canvas");
+    const restored = await second.evaluate(() => ({ name: [...document.querySelectorAll("input")].some((e) => e.value === "Материал без сохранения"), body: document.body.innerText }));
+    if (!restored.name || !restored.body.includes("Восстановленный материал")) fail("после перезапуска данные не восстановились");
+    await second.close();
+    const denied = await browser.newPage();
+    denied.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+    await denied.evaluateOnNewDocument(() => {
+      window.Storage.prototype.setItem = function () { throw new Error("storage denied"); };
+    });
+    await denied.goto(URL_, { waitUntil: "networkidle0", timeout: 60_000 });
+    await denied.waitForSelector("canvas");
+    await denied.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Браузер не сохранил") && e.textContent.includes("настройки вида") && !e.textContent.includes("текущий материал")));
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close();
+    vite.kill("SIGTERM");
+    console.log("✓ storage-failures: ошибки, копии, частичный повтор и восстановление после перезапуска");
+    process.exit(0);
+  }
 
   if (restoreDoc) {
     await page.waitForSelector('button[aria-label="Закрыть предупреждение о материале"]');
