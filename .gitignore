@@ -1,0 +1,19 @@
+# Dependencies & build
+node_modules/
+dist/
+coverage/
+
+# Logs & caches
+*.log
+npm-debug.log*
+.vite/
+.cache/
+
+# Editors & OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Визуальные тесты: артефакты локальные, в репозиторий не коммитятся
+tests/visual/artifacts/

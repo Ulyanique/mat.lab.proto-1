@@ -73,6 +73,15 @@ export interface BakedMaps {
   height: THREE.Texture;
 }
 
+/** Счётчик готовых PNG, не оценка прошедшего времени. */
+export interface MapExportProgress {
+  completed: number;
+  total: number;
+  name: string;
+}
+
+export type MapExportProgressCallback = (progress: MapExportProgress) => void;
+
 type Uniforms = Record<string, THREE.IUniform>;
 
 function makeUniforms(specs: UniformSpec[]): Uniforms {
@@ -113,6 +122,8 @@ export class MaterialBaker {
   maps: BakedMaps | null = null;
   error: string | null = null;
   revision = 0;
+  /** Есть ли time в последней успешно скомпилированной ветке превью ноды. */
+  previewAnimated = false;
 
   private scene = new THREE.Scene();
   private cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -148,10 +159,11 @@ export class MaterialBaker {
       uniforms: { tSrc: { value: null }, uMode: { value: 0 } },
       depthTest: false, depthWrite: false, blending: THREE.NoBlending,
     });
-    renderer.debug.onShaderError = (gl, _program, _vs, fs) => {
-      this.error = (gl.getShaderInfoLog(fs) || "shader compile error").split("\n").slice(0, 6).join("\n");
-    };
   }
+
+  private readonly onShaderError: NonNullable<THREE.WebGLRenderer["debug"]["onShaderError"]> = (gl, _program, _vs, fs) => {
+    this.error = (gl.getShaderInfoLog(fs) || "shader compile error").split("\n").slice(0, 6).join("\n");
+  };
 
   setResolution(n: number) {
     this.resolution = n;
@@ -204,12 +216,14 @@ export class MaterialBaker {
     this.renderer.render(this.scene, this.cam);
   }
 
-  /** Запечь материал в карты. Возвращает true, если ревизия текстур изменилась. */
-  bake(doc: MaterialDoc): BakedMaps | null {
+  /** Запечь материал в карты. time — момент анимации (только для графов с нодой time, иначе игнорируется). */
+  bake(doc: MaterialDoc, time = 0): BakedMaps | null {
     const r = this.renderer;
     const prevRT = r.getRenderTarget();
     const prevAuto = r.autoClear;
     const prevShadow = r.shadowMap.autoUpdate;
+    const prevShaderError = r.debug.onShaderError;
+    r.debug.onShaderError = this.onShaderError;
     r.autoClear = true;
     r.shadowMap.autoUpdate = false;
     try {
@@ -229,8 +243,10 @@ export class MaterialBaker {
           glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: cr.fragment, uniforms: makeUniforms(cr.specs),
           depthTest: false, depthWrite: false, blending: THREE.NoBlending,
         });
+        if (cr.animated) this.bakeMat.uniforms.uTime = { value: 0 };
       }
       applyUniforms(this.bakeMat.uniforms, this.specs, doc, res);
+      if (cr.animated) this.bakeMat.uniforms.uTime.value = time;
       this.draw(this.bakeMat, this.rtA);
       const pu = this.postMat.uniforms;
       pu.tHeight.value = this.rtA!.textures[4];
@@ -243,16 +259,20 @@ export class MaterialBaker {
       r.setRenderTarget(prevRT);
       r.autoClear = prevAuto;
       r.shadowMap.autoUpdate = prevShadow;
+      r.debug.onShaderError = prevShaderError;
     }
     return this.maps;
   }
 
-  /** Превью произвольной ноды (512²). */
-  previewNode(doc: MaterialDoc, nodeId: string, out: string): THREE.Texture | null {
+  /** Превью ноды (512²), time совпадает с моментом бейка материала. */
+  previewNode(doc: MaterialDoc, nodeId: string, out: string, time = 0): THREE.Texture | null {
     const cr = compile(doc, { preview: { node: nodeId, out } });
+    this.previewAnimated = !cr.error && !!cr.fragment && cr.animated;
     if (cr.error || !cr.fragment) return null;
     const r = this.renderer;
     const prevRT = r.getRenderTarget();
+    const prevShaderError = r.debug.onShaderError;
+    r.debug.onShaderError = this.onShaderError;
     try {
       const size = 512;
       if (!this.prevRT) {
@@ -269,51 +289,92 @@ export class MaterialBaker {
           glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: cr.fragment, uniforms: makeUniforms(cr.specs),
           depthTest: false, depthWrite: false, blending: THREE.NoBlending,
         });
+        if (cr.animated) this.prevMat.uniforms.uTime = { value: 0 };
       }
       applyUniforms(this.prevMat.uniforms, this.prevSpecs, doc, size);
+      if (cr.animated) this.prevMat.uniforms.uTime.value = time;
       this.draw(this.prevMat, this.prevRT);
     } finally {
       r.setRenderTarget(prevRT);
+      r.debug.onShaderError = prevShaderError;
     }
     return this.prevRT.texture;
   }
 
-  /** Экспорт карт в PNG (8 bit). Возвращает набор файлов. */
-  async exportMaps(doc: MaterialDoc, size: number): Promise<{ name: string; blob: Blob }[]> {
-    const old = this.resolution;
-    this.resolution = size;
-    this.bake(doc);
-    const m = this.maps!;
+  /** Перерисовать уже подготовленную анимированную ветку, без повторной компиляции графа. */
+  advancePreview(time: number): void {
+    if (!this.previewAnimated || !this.prevMat || !this.prevRT) return;
     const r = this.renderer;
     const prevRT = r.getRenderTarget();
+    const prevShaderError = r.debug.onShaderError;
+    r.debug.onShaderError = this.onShaderError;
+    try {
+      this.prevMat.uniforms.uTime.value = time;
+      this.draw(this.prevMat, this.prevRT);
+    } finally {
+      r.setRenderTarget(prevRT);
+      r.debug.onShaderError = prevShaderError;
+    }
+  }
+
+  /** Изолированный снимок карт при t=0: не изменяет живые RT или разрешение предпросмотра. */
+  async exportMaps(doc: MaterialDoc, size: number, onProgress?: MapExportProgressCallback): Promise<{ name: string; blob: Blob }[]> {
+    const snapshot = new MaterialBaker(this.renderer);
+    try {
+      snapshot.setResolution(size);
+      const maps = snapshot.bake(doc, 0);
+      if (snapshot.error || !maps) throw new Error(snapshot.error ?? "Не удалось запечь карты");
+      return await snapshot.readMaps(maps, size, onProgress);
+    } finally {
+      snapshot.dispose();
+    }
+  }
+
+  private async readMaps(m: BakedMaps, size: number, onProgress?: MapExportProgressCallback): Promise<{ name: string; blob: Blob }[]> {
+    const r = this.renderer;
     const rt = new THREE.WebGLRenderTarget(size, size, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, depthBuffer: false, generateMipmaps: false });
     const jobs: [string, THREE.Texture, number][] = [
       ["basecolor", m.color, 0], ["normal", m.normal, 1], ["roughness", m.orm, 3], ["metallic", m.orm, 4],
       ["ao", m.orm, 2], ["height", m.height, 2], ["emission", m.emissive, 0], ["transmission", m.transmission, 2], ["orm", m.orm, 1],
     ];
-    const files: { name: string; blob: Blob }[] = [];
-    const buf = new Uint8Array(size * size * 4);
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = size;
-    const ctx = canvas.getContext("2d")!;
-    for (const [name, tex, mode] of jobs) {
-      this.blitMat.uniforms.tSrc.value = tex;
-      this.blitMat.uniforms.uMode.value = mode;
-      this.draw(this.blitMat, rt);
-      r.readRenderTargetPixels(rt, 0, 0, size, size, buf);
-      const img = ctx.createImageData(size, size);
-      for (let y = 0; y < size; y++) {
-        img.data.set(buf.subarray((size - 1 - y) * size * 4, (size - y) * size * 4), y * size * 4);
+    try {
+      const files: { name: string; blob: Blob }[] = [];
+      const buf = new Uint8Array(size * size * 4);
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Не удалось создать canvas для экспорта");
+      for (const [name, tex, mode] of jobs) {
+        this.blitMat.uniforms.tSrc.value = tex;
+        this.blitMat.uniforms.uMode.value = mode;
+        // После запуска readback немедленно вернуть target — пока ждём GPU и PNG,
+        // другие кадры и экспорты могут использовать тот же renderer.
+        const prevRT = r.getRenderTarget();
+        let readback: Promise<unknown> | undefined;
+        try {
+          this.draw(this.blitMat, rt);
+          if (r.readRenderTargetPixelsAsync) readback = r.readRenderTargetPixelsAsync(rt, 0, 0, size, size, buf);
+          else r.readRenderTargetPixels(rt, 0, 0, size, size, buf);
+        } finally {
+          r.setRenderTarget(prevRT);
+        }
+        if (readback) await readback;
+        const img = ctx.createImageData(size, size);
+        for (let y = 0; y < size; y++) {
+          img.data.set(buf.subarray((size - 1 - y) * size * 4, (size - y) * size * 4), y * size * 4);
+        }
+        ctx.putImageData(img, 0, 0);
+        const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
+          (b) => b ? resolve(b) : reject(new Error(`Не удалось закодировать ${name}.png`)), "image/png",
+        ));
+        files.push({ name: `${name}.png`, blob });
+        onProgress?.({ completed: files.length, total: jobs.length, name: `${name}.png` });
+        await new Promise((resolve) => setTimeout(resolve, 0));
       }
-      ctx.putImageData(img, 0, 0);
-      const blob: Blob = await new Promise((res) => canvas.toBlob((b) => res(b!), "image/png"));
-      files.push({ name: `${name}.png`, blob });
+      return files;
+    } finally {
+      rt.dispose();
     }
-    rt.dispose();
-    r.setRenderTarget(prevRT);
-    this.resolution = old;
-    this.bake(doc);
-    return files;
   }
 
   dispose() {
@@ -324,5 +385,6 @@ export class MaterialBaker {
     this.prevMat?.dispose();
     this.postMat.dispose();
     this.blitMat.dispose();
+    this.quad.geometry.dispose();
   }
 }

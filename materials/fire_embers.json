@@ -269,6 +269,151 @@
       "y": 20
     },
     {
+      "id": "time",
+      "type": "time",
+      "params": {
+        "speed": 0.12
+      },
+      "inputs": {},
+      "x": 30,
+      "y": 496
+    },
+    {
+      "id": "pulseOne",
+      "type": "value",
+      "params": {
+        "value": 1
+      },
+      "inputs": {},
+      "x": 30,
+      "y": 602
+    },
+    {
+      "id": "pulsePhase",
+      "type": "math",
+      "params": {
+        "op": 0,
+        "clamp": false
+      },
+      "inputs": {
+        "a": {
+          "node": "heatnoise"
+        },
+        "b": {
+          "node": "time",
+          "out": "t"
+        }
+      },
+      "x": 562,
+      "y": 972
+    },
+    {
+      "id": "pulse",
+      "type": "math",
+      "params": {
+        "op": 14,
+        "clamp": false
+      },
+      "inputs": {
+        "a": {
+          "node": "pulsePhase"
+        },
+        "b": {
+          "node": "pulseOne"
+        }
+      },
+      "x": 828,
+      "y": 430
+    },
+    {
+      "id": "pulseBase",
+      "type": "math",
+      "params": {
+        "op": 14,
+        "clamp": false
+      },
+      "inputs": {
+        "a": {
+          "node": "heatnoise"
+        },
+        "b": {
+          "node": "pulseOne"
+        }
+      },
+      "x": 562,
+      "y": 1144
+    },
+    {
+      "id": "pulseDelta",
+      "type": "math",
+      "params": {
+        "op": 1,
+        "clamp": false
+      },
+      "inputs": {
+        "a": {
+          "node": "pulse"
+        },
+        "b": {
+          "node": "pulseBase"
+        }
+      },
+      "x": 1094,
+      "y": 192
+    },
+    {
+      "id": "pulseStrength",
+      "type": "math",
+      "params": {
+        "op": 2,
+        "clamp": false
+      },
+      "inputs": {
+        "a": {
+          "node": "pulseDelta"
+        },
+        "b": 0.22
+      },
+      "x": 1360,
+      "y": 192
+    },
+    {
+      "id": "pulseFactor",
+      "type": "math",
+      "params": {
+        "op": 0,
+        "clamp": false
+      },
+      "inputs": {
+        "a": {
+          "node": "pulseStrength"
+        },
+        "b": {
+          "node": "pulseOne"
+        }
+      },
+      "x": 1626,
+      "y": 20
+    },
+    {
+      "id": "heatAnimated",
+      "type": "math",
+      "params": {
+        "op": 2,
+        "clamp": false
+      },
+      "inputs": {
+        "a": {
+          "node": "heat"
+        },
+        "b": {
+          "node": "pulseFactor"
+        }
+      },
+      "x": 1892,
+      "y": 20
+    },
+    {
       "id": "glow",
       "type": "ramp",
       "params": {
@@ -302,10 +447,10 @@
       },
       "inputs": {
         "t": {
-          "node": "heat"
+          "node": "heatAnimated"
         }
       },
-      "x": 1626,
+      "x": 2158,
       "y": 20
     },
     {
@@ -326,7 +471,7 @@
         }
       },
       "x": 562,
-      "y": 972
+      "y": 1316
     },
     {
       "id": "t",
@@ -345,7 +490,7 @@
         "fac": 0.4
       },
       "x": 828,
-      "y": 430
+      "y": 602
     },
     {
       "id": "coal",
@@ -373,7 +518,7 @@
         }
       },
       "x": 1094,
-      "y": 192
+      "y": 364
     },
     {
       "id": "math1",
@@ -389,7 +534,7 @@
         "b": 0.6
       },
       "x": 828,
-      "y": 624
+      "y": 796
     },
     {
       "id": "ashcolor",
@@ -408,7 +553,7 @@
         }
       },
       "x": 1360,
-      "y": 192
+      "y": 364
     },
     {
       "id": "rough",
@@ -427,7 +572,7 @@
         }
       },
       "x": 828,
-      "y": 796
+      "y": 968
     },
     {
       "id": "height",
@@ -447,7 +592,7 @@
         "fac": 0.2
       },
       "x": 562,
-      "y": 1210
+      "y": 1554
     },
     {
       "id": "out",
@@ -467,7 +612,7 @@
           "node": "glow"
         }
       },
-      "x": 1892,
+      "x": 2424,
       "y": 20
     }
   ],
@@ -475,6 +620,14 @@
     "phys.emissiveIntensity": [
       2,
       7
+    ],
+    "time.speed": [
+      0.08,
+      0.2
+    ],
+    "pulseOne.value": [
+      1,
+      1
     ]
   }
 }

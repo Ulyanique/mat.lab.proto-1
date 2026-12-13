@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  NODE_DEFS, NODE_LIST, addNode, autoLayout, connect, disconnect, duplicateNode, removeNode,
+  NODE_DEFS, NODE_LIST, addNode, autoLayout, canConnect, connect, disconnect, duplicateNode, removeNode,
   type MaterialDoc, type NodeInstance, type ParamDef, type RampStop, type SocketKind,
 } from "@/lib/matgen";
 import { HEADER_H, PAD, ROW_H, inputY, nodeHeight, nodeWidth, outputY, paramRowH } from "@/lib/matgen/layout";
@@ -15,6 +15,8 @@ interface Props {
   onSelect: (id: string | null) => void;
   onEdit: (fn: (d: MaterialDoc) => void, key?: string) => void;
   onPreview: (id: string | null, out?: string) => void;
+  /** показать причину отказа (например, при попытке создать цикл) */
+  onError?: (msg: string) => void;
 }
 
 type View = { x: number; y: number; k: number };
@@ -22,19 +24,30 @@ type LinkDrag =
   | { kind: "fromOut"; node: string; out: string; x: number; y: number }
   | { kind: "fromIn"; node: string; input: string; x: number; y: number };
 
-export default function GraphEditor({ doc, selected, previewId, onSelect, onEdit, onPreview }: Props) {
+export default function GraphEditor({ doc, selected, previewId, onSelect, onEdit, onPreview, onError }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 20, y: 20, k: 0.85 });
   const viewRef = useRef(view);
-  viewRef.current = view;
   const [link, setLink] = useState<LinkDrag | null>(null);
   const linkRef = useRef<LinkDrag | null>(null);
-  linkRef.current = link;
   const [menu, setMenu] = useState<{ x: number; y: number; gx: number; gy: number } | null>(null);
   const pan = useRef<{ x: number; y: number; vx: number; vy: number; moved: boolean } | null>(null);
   const drag = useRef<{ id: string; sx: number; sy: number; nx: number; ny: number } | null>(null);
   const docRef = useRef(doc);
-  docRef.current = doc;
+  const errRef = useRef(onError);
+  // «latest value» ref'ы: обновляем после коммита, читаем в обработчиках
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+  useEffect(() => {
+    linkRef.current = link;
+  }, [link]);
+  useEffect(() => {
+    docRef.current = doc;
+  }, [doc]);
+  useEffect(() => {
+    errRef.current = onError;
+  }, [onError]);
 
   const nodeMap = useMemo(() => new Map(doc.nodes.map((n) => [n.id, n])), [doc.nodes]);
 
@@ -94,8 +107,23 @@ export default function GraphEditor({ doc, selected, previewId, onSelect, onEdit
       const el = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest("[data-sock]") as HTMLElement | null;
       if (!el) return;
       const sock = el.dataset.sock, node = el.dataset.node!, name = el.dataset.name!;
-      if (l.kind === "fromOut" && sock === "in") onEdit((d) => void connect(d, { node: l.node, out: l.out }, { node, input: name }), "link");
-      else if (l.kind === "fromIn" && sock === "out") onEdit((d) => void connect(d, { node, out: name }, { node: l.node, input: l.input }), "link");
+      let from: { node: string; out: string } | null = null;
+      let to: { node: string; input: string } | null = null;
+      if (l.kind === "fromOut" && sock === "in") {
+        from = { node: l.node, out: l.out };
+        to = { node, input: name };
+      } else if (l.kind === "fromIn" && sock === "out") {
+        from = { node, out: name };
+        to = { node: l.node, input: l.input };
+      }
+      if (!from || !to) return;
+      // проверяем ДО коммита: отказ не создаёт пустой undo-шаг
+      const err = canConnect(docRef.current, from, to);
+      if (err) {
+        errRef.current?.(err);
+        return;
+      }
+      onEdit((d) => void connect(d, from!, to!), "link");
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -115,6 +143,19 @@ export default function GraphEditor({ doc, selected, previewId, onSelect, onEdit
     const d = NODE_DEFS[n.type];
     const i = Math.max(0, d.inputs.findIndex((o) => o.name === input));
     return { x: n.x ?? 0, y: (n.y ?? 0) + inputY(n, i) };
+  };
+
+  /** Подсветка при перетаскивании: совместим ли сокет с тянемой связью. */
+  const sockOk = (nodeId: string, sock: "in" | "out", name: string): boolean => {
+    if (!link) return true;
+    const targetRole = link.kind === "fromOut" ? "in" : "out";
+    // сам перетаскиваемый сокет всегда яркий
+    if (sock === (targetRole === "in" ? "out" : "in") && nodeId === link.node && name === (link.kind === "fromOut" ? link.out : link.input)) return true;
+    if (sock !== targetRole) return false;
+    const from = link.kind === "fromOut" ? { node: link.node, out: link.out } : { node: nodeId, out: name };
+    const to = link.kind === "fromOut" ? { node: nodeId, input: name } : { node: link.node, input: link.input };
+    // читаем проп doc (не ref) — функция вызывается во время рендера
+    return canConnect(doc, from, to) === null;
   };
 
   const wires = useMemo(() => {
@@ -151,7 +192,6 @@ export default function GraphEditor({ doc, selected, previewId, onSelect, onEdit
     const b = link.kind === "fromOut" ? { x: link.x, y: link.y } : fixed;
     const dx = Math.max(40, Math.abs(b.x - a.x) * 0.5);
     return `M${a.x},${a.y} C${a.x + dx},${a.y} ${b.x - dx},${b.y} ${b.x},${b.y}`;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [link, nodeMap]);
 
   const setParam = (id: string, name: string, v: NodeInstance["params"][string]) =>
@@ -212,6 +252,9 @@ export default function GraphEditor({ doc, selected, previewId, onSelect, onEdit
       const n = doc2.nodes.find((x) => x.id === d.id);
       if (n) { n.x = Math.round(nx); n.y = Math.round(ny); }
     }, "move:" + d.id);
+  };
+  const endNodeDrag = () => {
+    drag.current = null;
   };
 
   const openMenu = (cx: number, cy: number) => {
@@ -297,7 +340,7 @@ export default function GraphEditor({ doc, selected, previewId, onSelect, onEdit
                 style={{ height: HEADER_H, background: n.type === "output" ? "#e8e8ea" : "#202024", color: n.type === "output" ? "#0c0c0d" : "#e6e6e8", borderBottom: "1px solid #2c2c31" }}
                 onPointerDown={(e) => startNodeDrag(e, n)}
                 onPointerMove={moveNodeDrag}
-                onPointerUp={() => (drag.current = null)}
+                onPointerUp={endNodeDrag}
               >
                 <span className="truncate text-[11px] font-semibold tracking-wide">{def.label}</span>
                 <span className="ml-auto flex items-center gap-0.5">
@@ -326,7 +369,7 @@ export default function GraphEditor({ doc, selected, previewId, onSelect, onEdit
                     <div
                       className="sock"
                       data-sock="out" data-node={n.id} data-name={o.name}
-                      style={{ right: -5, top: (ROW_H - 10) / 2, background: KIND_COLOR[o.kind] }}
+                      style={{ right: -5, top: (ROW_H - 10) / 2, background: KIND_COLOR[o.kind], opacity: sockOk(n.id, "out", o.name) ? 1 : 0.2 }}
                       onPointerDown={(e) => {
                         e.stopPropagation();
                         const p = toGraph(e.clientX, e.clientY);
@@ -349,7 +392,7 @@ export default function GraphEditor({ doc, selected, previewId, onSelect, onEdit
                       <div
                         className="sock"
                         data-sock="in" data-node={n.id} data-name={inp.name}
-                        style={{ left: -5, top: (ROW_H - 10) / 2, background: KIND_COLOR[inp.kind], opacity: connected ? 1 : 0.8 }}
+                        style={{ left: -5, top: (ROW_H - 10) / 2, background: KIND_COLOR[inp.kind], opacity: !sockOk(n.id, "in", inp.name) ? 0.2 : connected ? 1 : 0.8 }}
                         onPointerDown={(e) => {
                           e.stopPropagation();
                           const p = toGraph(e.clientX, e.clientY);

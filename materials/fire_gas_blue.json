@@ -1,0 +1,277 @@
+{
+  "schema": "procmat/1",
+  "id": "fire_gas_blue",
+  "name": "Газ голубой",
+  "category": "Огонь и уголь",
+  "phys": {
+    "relief": 0.08,
+    "displacement": 0,
+    "autoAO": 0.8,
+    "tiling": 1,
+    "ior": 1.5,
+    "transmission": 0,
+    "thickness": 0,
+    "attenuationColor": "#ffffff",
+    "attenuationDistance": 0,
+    "clearcoat": 0,
+    "clearcoatRoughness": 0.1,
+    "sheen": 0,
+    "sheenRoughness": 0.5,
+    "sheenColor": "#ffffff",
+    "specular": 1,
+    "iridescence": 0,
+    "iridescenceIOR": 1.3,
+    "iridescenceThicknessMax": 400,
+    "anisotropy": 0,
+    "anisotropyRotation": 0,
+    "dispersion": 0,
+    "emissiveIntensity": 8
+  },
+  "nodes": [
+    {
+      "id": "time",
+      "type": "time",
+      "params": {
+        "speed": 0.9
+      },
+      "inputs": {},
+      "x": 30,
+      "y": 20
+    },
+    {
+      "id": "warp",
+      "type": "warp",
+      "params": {
+        "scaleX": 4,
+        "scaleY": 4,
+        "octaves": 4,
+        "strength": 0.03,
+        "seed": 11
+      },
+      "inputs": {},
+      "x": 30,
+      "y": 126
+    },
+    {
+      "id": "flow",
+      "type": "uvOffset",
+      "params": {
+        "ax": 0,
+        "ay": -0.1,
+        "bias": 0
+      },
+      "inputs": {
+        "uv": {
+          "node": "warp"
+        },
+        "value": {
+          "node": "time",
+          "out": "t"
+        }
+      },
+      "x": 296,
+      "y": 20
+    },
+    {
+      "id": "body",
+      "type": "noise",
+      "params": {
+        "scaleX": 4,
+        "scaleY": 4,
+        "octaves": 5,
+        "lacunarity": 2,
+        "gain": 0.5,
+        "mode": 0,
+        "seed": 12
+      },
+      "inputs": {
+        "uv": {
+          "node": "flow"
+        }
+      },
+      "x": 562,
+      "y": 20
+    },
+    {
+      "id": "flick",
+      "type": "noise",
+      "params": {
+        "scaleX": 16,
+        "scaleY": 16,
+        "octaves": 4,
+        "lacunarity": 2,
+        "gain": 0.5,
+        "mode": 0,
+        "seed": 13
+      },
+      "inputs": {
+        "uv": {
+          "node": "flow"
+        }
+      },
+      "x": 562,
+      "y": 280
+    },
+    {
+      "id": "shape",
+      "type": "levels",
+      "params": {
+        "inMin": 0.3,
+        "inMax": 0.72,
+        "gamma": 1,
+        "outMin": 0,
+        "outMax": 1,
+        "clamp": true
+      },
+      "inputs": {
+        "v": {
+          "node": "body"
+        }
+      },
+      "x": 828,
+      "y": 20
+    },
+    {
+      "id": "flickK",
+      "type": "levels",
+      "params": {
+        "inMin": 0.2,
+        "inMax": 0.8,
+        "gamma": 1,
+        "outMin": 0.45,
+        "outMax": 1,
+        "clamp": true
+      },
+      "inputs": {
+        "v": {
+          "node": "flick"
+        }
+      },
+      "x": 828,
+      "y": 258
+    },
+    {
+      "id": "heat",
+      "type": "math",
+      "params": {
+        "op": 2,
+        "clamp": false
+      },
+      "inputs": {
+        "a": {
+          "node": "shape"
+        },
+        "b": {
+          "node": "flickK"
+        }
+      },
+      "x": 1094,
+      "y": 20
+    },
+    {
+      "id": "glow",
+      "type": "ramp",
+      "params": {
+        "interp": 1,
+        "stops": [
+          {
+            "pos": 0,
+            "color": "#02030a"
+          },
+          {
+            "pos": 0.25,
+            "color": "#0a1f5c"
+          },
+          {
+            "pos": 0.5,
+            "color": "#1a5cff"
+          },
+          {
+            "pos": 0.75,
+            "color": "#7ac4ff"
+          },
+          {
+            "pos": 1,
+            "color": "#eafcff"
+          }
+        ]
+      },
+      "inputs": {
+        "t": {
+          "node": "heat"
+        }
+      },
+      "x": 1360,
+      "y": 20
+    },
+    {
+      "id": "rough",
+      "type": "levels",
+      "params": {
+        "inMin": 0,
+        "inMax": 1,
+        "gamma": 1,
+        "outMin": 0.85,
+        "outMax": 0.3,
+        "clamp": true
+      },
+      "inputs": {
+        "v": {
+          "node": "heat"
+        }
+      },
+      "x": 1360,
+      "y": 210
+    },
+    {
+      "id": "height",
+      "type": "levels",
+      "params": {
+        "inMin": 0,
+        "inMax": 1,
+        "gamma": 1,
+        "outMin": 0,
+        "outMax": 0.7,
+        "clamp": true
+      },
+      "inputs": {
+        "v": {
+          "node": "heat"
+        }
+      },
+      "x": 1360,
+      "y": 448
+    },
+    {
+      "id": "out",
+      "type": "output",
+      "params": {},
+      "inputs": {
+        "color": {
+          "node": "glow"
+        },
+        "roughness": {
+          "node": "rough"
+        },
+        "height": {
+          "node": "height"
+        },
+        "emission": {
+          "node": "glow"
+        }
+      },
+      "x": 1626,
+      "y": 20
+    }
+  ],
+  "vary": {
+    "time.speed": [
+      0.54,
+      1.35
+    ],
+    "warp.strength": [
+      0.01,
+      0.06
+    ]
+  }
+}

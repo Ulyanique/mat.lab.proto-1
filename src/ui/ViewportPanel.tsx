@@ -22,11 +22,18 @@ export default function ViewportPanel({ doc, sig, settings, onSettings, preview,
   const host = useRef<HTMLDivElement>(null);
   const vp = useRef<Viewport | null>(null);
   const onBakeRef = useRef(onBake);
-  onBakeRef.current = onBake;
   const docRef = useRef(doc);
-  docRef.current = doc;
   const setRef = useRef(settings);
-  setRef.current = settings;
+  // «latest value» ref'ы: обновляем после коммита (читаются внутри effect'ов/событий)
+  useEffect(() => {
+    onBakeRef.current = onBake;
+  });
+  useEffect(() => {
+    docRef.current = doc;
+  }, [doc]);
+  useEffect(() => {
+    setRef.current = settings;
+  }, [settings]);
 
   useEffect(() => {
     const v = new Viewport(host.current!);

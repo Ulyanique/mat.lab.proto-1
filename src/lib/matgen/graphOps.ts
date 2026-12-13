@@ -1,3 +1,4 @@
+import { kindCompatible } from "./normalize";
 import { NODE_DEFS, defaultParams } from "./nodes";
 import type { MaterialDoc, NodeInstance, ParamValue } from "./types";
 
@@ -43,12 +44,30 @@ export function dependsOn(doc: MaterialDoc, node: string, target: string, seen =
   return false;
 }
 
-export function connect(doc: MaterialDoc, from: { node: string; out: string }, to: { node: string; input: string }): boolean {
-  if (from.node === to.node) return false;
+/**
+ * Проверить, допустима ли связь. Возвращает null, если можно соединять,
+ * иначе — причину отказа (для тоста в UI).
+ */
+export function canConnect(doc: MaterialDoc, from: { node: string; out: string }, to: { node: string; input: string }): string | null {
+  if (from.node === to.node) return "Нельзя соединить ноду с самой собой";
   const tn = doc.nodes.find((x) => x.id === to.node);
   const fn = doc.nodes.find((x) => x.id === from.node);
-  if (!tn || !fn || !NODE_DEFS[fn.type].outputs.length) return false;
-  if (dependsOn(doc, from.node, to.node)) return false;
+  if (!fn || !tn) return "Нода не найдена";
+  const fd = NODE_DEFS[fn.type];
+  const td = NODE_DEFS[tn.type];
+  if (!fd || !td) return "Неизвестный тип ноды";
+  const fo = fd.outputs.find((o) => o.name === from.out);
+  if (!fo) return `У «${fd.label}» нет выхода «${from.out}»`;
+  const ti = td.inputs.find((i) => i.name === to.input);
+  if (!ti) return `У «${td.label}» нет входа «${to.input}»`;
+  if (!kindCompatible(fo.kind, ti.kind)) return `Несовместимые сокеты: ${fo.kind} → ${ti.kind}`;
+  if (dependsOn(doc, from.node, to.node)) return "Нельзя соединять: возникнет цикл";
+  return null;
+}
+
+export function connect(doc: MaterialDoc, from: { node: string; out: string }, to: { node: string; input: string }): boolean {
+  if (canConnect(doc, from, to) !== null) return false;
+  const tn = doc.nodes.find((x) => x.id === to.node)!;
   tn.inputs[to.input] = { node: from.node, out: from.out };
   return true;
 }

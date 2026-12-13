@@ -74,7 +74,8 @@ const castIron = (): MaterialDoc => {
   const g = new Mat("metal_cast_iron", "Чугун", "Металл");
   const mid = g.n("noise", { scaleX: 20, scaleY: 20, octaves: 5, seed: 3 }, {}, "mid");
   const fine = g.n("noise", { scaleX: 190, scaleY: 190, octaves: 3, seed: 5 }, {}, "fine");
-  const pv = g.n("voronoi", { scaleX: 60, scaleY: 60, jitter: 1, seed: 6 }, {}, "pores");
+  // id "pores" занят математической нодой ниже — дубликат id ломал ссылки (цикл в GLSL)
+  const pv = g.n("voronoi", { scaleX: 60, scaleY: 60, jitter: 1, seed: 6 }, {}, "poresv");
   const pores = g.math(2, g.levels(pv.o("f1"), 0.25, 0.1, 1, "poreshape"), g.levels(g.n("noise", { scaleX: 9, scaleY: 9, seed: 7 }, {}, "poresel"), 0.5, 0.6, 1, "sel"), false, "pores");
   const t = g.mix(mid, fine, 0.4, 0, "tone");
   const color = g.ramp(t, [[0.2, "#2f3032"], [0.5, "#3f4144"], [0.8, "#55575b"]], 1, "iron");
