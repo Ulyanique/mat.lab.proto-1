@@ -45,6 +45,18 @@ export function loadJSON<T>(key: string, fallback: T, storage?: StorageLike): T 
   }
 }
 
+/** Записать уже сериализованную строку, сохраняя её точное содержимое. */
+export function saveText(key: string, value: string, storage?: StorageLike): boolean {
+  try {
+    const st = storage ?? defaultStorage();
+    if (!st) return false;
+    st.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Записать JSON в хранилище. false — не записалось (например, переполнена квота). */
 export function saveJSON(key: string, value: unknown, storage?: StorageLike): boolean {
   try {

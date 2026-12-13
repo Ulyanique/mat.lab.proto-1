@@ -24,7 +24,8 @@
  * для восстановления текущего материала: npm run test:anim -- --restore-doc;
  * для отказов localStorage: npm run test:anim -- --storage-failures;
  * для отложенного сохранения: npm run test:anim -- --pending-save;
- * для отказов чтения: npm run test:anim -- --read-failures
+ * для отказов чтения: npm run test:anim -- --read-failures;
+ * для одновременных вкладок: npm run test:anim -- --storage-conflicts
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -54,6 +55,7 @@ const restoreDoc = process.argv.includes("--restore-doc");
 const storageFailures = process.argv.includes("--storage-failures");
 const pendingSave = process.argv.includes("--pending-save");
 const readFailures = process.argv.includes("--read-failures");
+const storageConflicts = process.argv.includes("--storage-conflicts");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -269,7 +271,7 @@ try {
     } catch {
       /* приватный режим и т.п. */
     }
-  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive || toneMapping || viewTiling || restoreState || restoreDoc || storageFailures || readFailures, recoveryRaw, documentRaw, readFailures);
+  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive || toneMapping || viewTiling || restoreState || restoreDoc || storageFailures || readFailures || storageConflicts, recoveryRaw, documentRaw, readFailures);
   const errors = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
@@ -292,6 +294,85 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (storageConflicts) {
+    const second = await browser.newPage();
+    second.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+    await second.goto(URL_, { waitUntil: "networkidle0", timeout: 60_000 });
+    await second.waitForSelector("canvas");
+    await sleep(1000);
+    await page.evaluate(() => {
+      const timer = window.setTimeout.bind(window);
+      window.setTimeout = (fn, ms, ...args) => timer(fn, ms === 500 ? 60_000 : ms, ...args);
+    });
+    const changeName = async (p, oldValue, value) => {
+      const ok = await p.evaluate((oldName) => {
+        const input = [...document.querySelectorAll("input")].find((el) => el.value === oldName);
+        if (!input) return false;
+        input.focus(); return true;
+      }, oldValue);
+      if (!ok) fail(`не найдено имя «${oldValue}»`);
+      await p.keyboard.down("Control"); await p.keyboard.press("KeyA"); await p.keyboard.up("Control");
+      await p.keyboard.type(value);
+    };
+    await changeName(page, "Дуб", "Правка первой вкладки");
+    await changeName(second, "Дуб", "Материал второй вкладки");
+    await second.waitForFunction(() => JSON.parse(localStorage.getItem("procmat.doc.v1"))?.name === "Материал второй вкладки");
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("изменились в другой вкладке") && e.textContent.includes("текущий материал")));
+    await clickSeg(second, "В «Мои»");
+    await second.waitForFunction(() => JSON.parse(localStorage.getItem("procmat.user.v1"))?.some((d) => d.name === "Материал второй вкладки"));
+    await second.waitForFunction(() => JSON.parse(localStorage.getItem("procmat.doc.v1"))?.id?.startsWith("user_"));
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("изменились в другой вкладке") && e.textContent.includes("библиотека «Мои»")));
+    const storedBefore = await page.evaluate(() => [localStorage.getItem("procmat.doc.v1"), localStorage.getItem("procmat.user.v1")]);
+    await clickSeg(page, "В «Мои»");
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Браузер не сохранил") && e.textContent.includes("текущий материал") && e.textContent.includes("библиотека «Мои»")));
+    await clickSeg(page, "Повторить сохранение");
+    const storedAfter = await page.evaluate(() => [localStorage.getItem("procmat.doc.v1"), localStorage.getItem("procmat.user.v1")]);
+    if (JSON.stringify(storedBefore) !== JSON.stringify(storedAfter)) fail("заблокированный раздел перезаписал чужую версию");
+    await clickSeg(page, "Куб");
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("procmat.view.v1"))?.shape === "cube");
+    await second.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("изменились в другой вкладке") && e.textContent.includes("настройки вида")));
+    const copies = await page.evaluate(async () => {
+      const alert = [...document.querySelectorAll('[role="alert"]')].find((e) => e.textContent.includes("изменились в другой вкладке"));
+      const docLine = [...alert.querySelectorAll("li")].find((e) => e.textContent.includes("текущий материал"));
+      docLine.querySelector("button").click();
+      const stored = await window.__lastDownloadBlob.text();
+      [...alert.querySelectorAll("button")].find((e) => e.textContent === "Скачать текущий материал").click();
+      const current = await window.__lastDownloadBlob.text();
+      return { stored, current };
+    });
+    if (copies.stored !== storedBefore[0] || JSON.parse(copies.current).name !== "Правка первой вкладки") fail("копии сохранённого и текущего материала неверны");
+    const confirm = await page.evaluate(() => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; });
+    if (!confirm) fail("нет предупреждения об уходе с ожидающим документом");
+    await race(page.screenshot({ path: path.join(artifacts, "storage-conflicts.png") }), 15_000, "снимок конфликта");
+    // Третья вкладка открыта после записей: удаление и clear должны быть замечены независимо.
+    const third = await browser.newPage();
+    third.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+    await third.goto(URL_, { waitUntil: "networkidle0", timeout: 60_000 });
+    await third.waitForSelector("canvas");
+    // В той же странице нет storage-события: проверка непосредственно перед записью всё равно видит изменение.
+    const direct = await third.evaluate(() => {
+      const input = [...document.querySelectorAll("input")].find((el) => el.value === "Материал второй вкладки");
+      if (!input) return null;
+      localStorage.setItem("procmat.doc.v1", "внешняя запись без события");
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, "Ещё одна правка");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      window.dispatchEvent(new Event("pagehide"));
+      return localStorage.getItem("procmat.doc.v1");
+    });
+    if (direct !== "внешняя запись без события") fail("сравнение перед записью не защитило внешнее изменение");
+    await third.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("изменились в другой вкладке") && e.textContent.includes("текущий материал")));
+    await second.evaluate(() => localStorage.removeItem("procmat.user.v1"));
+    await third.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("изменились в другой вкладке") && e.textContent.includes("библиотека «Мои»")));
+    await second.evaluate(() => localStorage.clear());
+    await third.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("изменились в другой вкладке") && e.textContent.includes("текущий материал") && e.textContent.includes("настройки вида")));
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close(); vite.kill("SIGTERM");
+    console.log("✓ storage-conflicts: две вкладки, независимые ключи, копии, удаление и clear");
+    process.exit(0);
+  }
 
   if (readFailures) {
     const locked = () => page.evaluate(() => ({
