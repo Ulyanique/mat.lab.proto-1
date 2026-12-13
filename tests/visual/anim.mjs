@@ -23,7 +23,8 @@
  * для восстановления сохранений: npm run test:anim -- --restore-state;
  * для восстановления текущего материала: npm run test:anim -- --restore-doc;
  * для отказов localStorage: npm run test:anim -- --storage-failures;
- * для отложенного сохранения: npm run test:anim -- --pending-save
+ * для отложенного сохранения: npm run test:anim -- --pending-save;
+ * для отказов чтения: npm run test:anim -- --read-failures
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -52,6 +53,7 @@ const restoreState = process.argv.includes("--restore-state");
 const restoreDoc = process.argv.includes("--restore-doc");
 const storageFailures = process.argv.includes("--storage-failures");
 const pendingSave = process.argv.includes("--pending-save");
+const readFailures = process.argv.includes("--read-failures");
 const target = sparks ? { query: "искры", name: "Искры на поверхности", nodes: 15 }
   : smoke ? { query: "дым", name: "Дым и сажа", nodes: 9 }
     : embers ? { query: "тлеющ", name: "Тлеющие угли", nodes: 31 }
@@ -230,10 +232,10 @@ try {
   page.setDefaultTimeout(15_000);
   // малое разрешение бейка: под SwiftShader перебейк на кадр должен быть дешёвым
   const staticEmbers = embers || bloom || sceneSmoke || toneMapping || viewTiling ? JSON.parse(await readFile(path.join(root, "tests/visual/fixtures/embers-static.json"), "utf8")) : null;
-  const recoveryMaterial = restoreState || restoreDoc || storageFailures || pendingSave ? { ...JSON.parse(await readFile(path.join(root, "materials/wood_oak.json"), "utf8")), id: "recovered", name: "Восстановленный материал", category: "Мои" } : null;
-  const recoveryRaw = restoreState || restoreDoc || storageFailures || pendingSave ? JSON.stringify([recoveryMaterial, null, { nope: true }]) : null;
-  const documentRaw = restoreDoc || storageFailures || pendingSave ? '{"данные": [некорректно' : null;
-  const initScript = await page.evaluateOnNewDocument((sceneTest, oldDoc, captureDownload, recovery, damagedDocument) => {
+  const recoveryMaterial = restoreState || restoreDoc || storageFailures || pendingSave || readFailures ? { ...JSON.parse(await readFile(path.join(root, "materials/wood_oak.json"), "utf8")), id: "recovered", name: "Восстановленный материал", category: "Мои" } : null;
+  const recoveryRaw = restoreState || restoreDoc || storageFailures || pendingSave || readFailures ? JSON.stringify([recoveryMaterial, null, { nope: true }]) : null;
+  const documentRaw = restoreDoc || storageFailures || pendingSave || readFailures ? '{"данные": [некорректно' : null;
+  const initScript = await page.evaluateOnNewDocument((sceneTest, oldDoc, captureDownload, recovery, damagedDocument, denyReads) => {
     try {
       localStorage.setItem("procmat.view.v1", JSON.stringify(sceneTest || oldDoc ? { resolution: 256, playing: false, sceneSparks: false, sceneBloom: false, sceneSmoke: false } : { resolution: 256, playing: false }));
       if (oldDoc) localStorage.setItem("procmat.doc.v1", JSON.stringify(oldDoc));
@@ -241,6 +243,21 @@ try {
       if (recovery !== null) {
         localStorage.setItem("procmat.user.v1", recovery);
         localStorage.setItem("procmat.view.v1", JSON.stringify({ resolution: 256, playing: false, shape: "__proto__", env: "constructor", stage: "bad", backdrop: "bad", exposure: 900, envIntensity: -20, autoRotate: "bad", view: "node" }));
+      }
+      if (denyReads) {
+        const get = window.Storage.prototype.getItem;
+        const set = window.Storage.prototype.setItem;
+        window.__rawGet = (key) => get.call(localStorage, key);
+        window.__blockedReads = ["procmat.doc.v1", "procmat.user.v1"];
+        window.__writeKeys = [];
+        window.Storage.prototype.getItem = function (key) {
+          if (window.__blockedReads.includes(key)) throw new Error("read denied");
+          return get.call(this, key);
+        };
+        window.Storage.prototype.setItem = function (key, value) {
+          window.__writeKeys.push(key);
+          return set.call(this, key, value);
+        };
       }
       if (captureDownload) {
         const original = URL.createObjectURL.bind(URL);
@@ -252,7 +269,7 @@ try {
     } catch {
       /* приватный режим и т.п. */
     }
-  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive || toneMapping || viewTiling || restoreState || restoreDoc || storageFailures, recoveryRaw, documentRaw);
+  }, particles || exportLive, staticEmbers, bloom || sceneSmoke || exportLive || toneMapping || viewTiling || restoreState || restoreDoc || storageFailures || readFailures, recoveryRaw, documentRaw, readFailures);
   const errors = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
@@ -275,6 +292,76 @@ try {
   const st0 = await race(status(), 10_000, "статус до выбора");
   log(`статус до: ${st0}`);
   if (!st0.includes("256²")) fail(`LS-разрешение не применилось: ${st0}`);
+
+  if (readFailures) {
+    const locked = () => page.evaluate(() => ({
+      doc: window.__rawGet("procmat.doc.v1"), library: window.__rawGet("procmat.user.v1"), writes: window.__writeKeys,
+    }));
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Не удалось прочитать при запуске") && e.textContent.includes("текущий материал") && e.textContent.includes("библиотека «Мои»")));
+    const initial = await locked();
+    if (initial.doc !== documentRaw || initial.library !== recoveryRaw || initial.writes.includes("procmat.doc.v1") || initial.writes.includes("procmat.user.v1")) fail("ошибка чтения перезаписала данные при запуске");
+    await clickSeg(page, "Куб");
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("procmat.view.v1"))?.shape === "cube");
+    const focused = await page.evaluate(() => {
+      const input = [...document.querySelectorAll("input")].find((el) => el.value === "Дуб");
+      if (!input) return false;
+      input.focus(); return true;
+    });
+    if (!focused) fail("временный документ не найден");
+    await page.keyboard.down("Control"); await page.keyboard.press("KeyA"); await page.keyboard.up("Control");
+    await page.keyboard.type("Временная правка");
+    await clickSeg(page, "В «Мои»");
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Браузер не сохранил") && e.textContent.includes("текущий материал") && e.textContent.includes("библиотека «Мои»")));
+    await page.evaluate(() => { window.__blockedReads = ["procmat.user.v1"]; });
+    await clickSeg(page, "Проверить доступ к данным");
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Скачать исходные данные") && e.textContent.includes("доступа нет")));
+    await clickSeg(page, "Скачать исходные данные");
+    if (await page.evaluate(() => window.__lastDownloadBlob.text()) !== documentRaw) fail("скачивание исходного документа неточно");
+    await page.evaluate(() => { window.__blockedReads = []; });
+    await clickSeg(page, "Проверить доступ к данным");
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Не удалось прочитать при запуске") && e.querySelectorAll("li button").length === 2));
+    await clickSeg(page, "Повторить сохранение");
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    const after = await locked();
+    if (after.doc !== documentRaw || after.library !== recoveryRaw || after.writes.includes("procmat.doc.v1") || after.writes.includes("procmat.user.v1")) fail("восстановление доступа сняло защиту исходников в текущей вкладке");
+    await clickSeg(page, "Скачать текущие «Мои»");
+    const copy = await page.evaluate(async () => JSON.parse(await window.__lastDownloadBlob.text()));
+    if (!copy.some((d) => d.name === "Временная правка")) fail("копия не содержит временные изменения библиотеки");
+    await race(page.screenshot({ path: path.join(artifacts, "read-failures.png") }), 15_000, "снимок ошибки чтения");
+    const blocked = await page.evaluate(() => { const e = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
+    if (!blocked) fail("не запрошено предупреждение об уходе с несохранённым документом");
+    await page.removeScriptToEvaluateOnNewDocument(initScript.identifier);
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.reload({ waitUntil: "networkidle0", timeout: 60_000 });
+    await page.waitForSelector('button[aria-label="Закрыть предупреждение о материале"]');
+    if (!await page.$('button[aria-label="Закрыть предупреждение о библиотеке"]')) fail("после перезагрузки исходная библиотека не восстановлена");
+    const viewPage = await browser.newPage();
+    await viewPage.evaluateOnNewDocument(() => {
+      const get = window.Storage.prototype.getItem;
+      const set = window.Storage.prototype.setItem;
+      window.__rawGet = (key) => get.call(localStorage, key);
+      window.__writeKeys = [];
+      window.Storage.prototype.getItem = function (key) {
+        if (key === "procmat.view.v1") throw new Error("view read denied");
+        return get.call(this, key);
+      };
+      window.Storage.prototype.setItem = function (key, value) {
+        window.__writeKeys.push(key); return set.call(this, key, value);
+      };
+    });
+    const originalView = await page.evaluate(() => localStorage.getItem("procmat.view.v1"));
+    await viewPage.goto(URL_, { waitUntil: "networkidle0", timeout: 60_000 });
+    await viewPage.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Не удалось прочитать при запуске") && e.textContent.includes("настройки вида")));
+    await clickSeg(viewPage, "Куб");
+    await viewPage.waitForFunction(() => [...document.querySelectorAll('[role="alert"]')].some((e) => e.textContent.includes("Браузер не сохранил") && e.textContent.includes("настройки вида")));
+    const viewCheck = await viewPage.evaluate(() => ({ value: window.__rawGet("procmat.view.v1"), writes: window.__writeKeys }));
+    if (viewCheck.value !== originalView || viewCheck.writes.includes("procmat.view.v1")) fail("ошибка чтения настроек позволила перезаписать исходник");
+    if (errors.length) fail("ошибки консоли:\n  " + errors.join("\n  "));
+    clearTimeout(watchdog);
+    await browser.close(); vite.kill("SIGTERM");
+    console.log("✓ read-failures: независимая блокировка, проверка доступа, копии, правки и перезапуск");
+    process.exit(0);
+  }
 
   if (pendingSave) {
     await page.waitForSelector('button[aria-label="Закрыть предупреждение о материале"]');

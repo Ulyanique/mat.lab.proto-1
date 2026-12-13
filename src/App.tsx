@@ -4,7 +4,7 @@ import { NODE_DEFS, cloneDoc, getPresets, makeRng, varyDoc, type MaterialDoc } f
 import { DEFAULT_VIEW, type BakeInfo, type Viewport, type ViewSettings } from "@/viewport/Viewport";
 import { restoreCurrentDocument, restoreUserLibrary, restoreViewSettings } from "@/app/restoreState";
 import { createHistory } from "@/app/history";
-import { loadJSON, loadText, saveJSON } from "@/app/persist";
+import { readText, saveJSON } from "@/app/persist";
 import { EMPTY_SAVE_FAILURES, recordSaveResult, saveFailureLabels, type SaveArea, type SaveFailures } from "@/app/storageStatus";
 import { PendingSave } from "@/app/pendingSave";
 import { download, slug } from "@/app/filename";
@@ -19,14 +19,24 @@ import ImportReview from "@/ui/ImportReview";
 const LS_DOC = "procmat.doc.v1";
 const LS_USER = "procmat.user.v1";
 const LS_VIEW = "procmat.view.v1";
+const STORAGE_KEYS = { document: LS_DOC, library: LS_USER, view: LS_VIEW } as const;
+const STORAGE_LABELS = { document: "текущий материал", library: "библиотека «Мои»", view: "настройки вида" } as const;
+
+function parseStoredJSON(text: string | null): unknown {
+  if (text === null) return null;
+  try { return JSON.parse(text) as unknown; } catch { return null; }
+}
 
 export default function App() {
   const presets = useMemo(() => getPresets(), []);
+  const [initialReads] = useState(() => ({ document: readText(LS_DOC), library: readText(LS_USER), view: readText(LS_VIEW) }));
+  // Ошибка первоначального чтения блокирует запись этого ключа до перезагрузки, даже если доступ вернулся.
+  const [readChecks, setReadChecks] = useState(initialReads);
   const [restoredDoc] = useState(() => {
-    const text = loadText(LS_DOC);
+    const text = initialReads.document.ok ? initialReads.document.value : null;
     return {
       ...restoreCurrentDocument(text, cloneDoc(presets.find((p) => p.id === "wood_oak") ?? presets[0])),
-      hadSaved: text !== null,
+      hadSaved: !initialReads.document.ok || text !== null,
     };
   });
   const initial = restoredDoc.doc;
@@ -44,8 +54,9 @@ export default function App() {
   );
   const [selected, setSelected] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; out: string; kind: "float" | "color" | "uv" } | null>(null);
-  const [settings, setSettings] = useState<ViewSettings>(() => restoreViewSettings(loadJSON<unknown>(LS_VIEW, null), DEFAULT_VIEW));
-  const [restoredUser] = useState(() => restoreUserLibrary(loadText(LS_USER)));
+  const [settings, setSettings] = useState<ViewSettings>(() => restoreViewSettings(parseStoredJSON(initialReads.view.ok ? initialReads.view.value : null), DEFAULT_VIEW));
+  const initialSettings = useRef(settings);
+  const [restoredUser] = useState(() => restoreUserLibrary(initialReads.library.ok ? initialReads.library.value : null));
   const [user, setUser] = useState<MaterialDoc[]>(restoredUser.docs);
   const [recoveryData, setRecoveryData] = useState(restoredUser.recovery);
   // Не перезаписывать исходную библиотеку при открытии: повреждённые записи могут понадобиться для восстановления.
@@ -149,10 +160,11 @@ export default function App() {
 
   // Ошибка каждого ключа отслеживается независимо и не скрывается успехом других ключей.
   const persist = useCallback((area: SaveArea, key: string, value: unknown): boolean => {
-    const saved = saveJSON(key, value);
+    // Даже разрешённая запись не должна затереть данные, которые не удалось прочитать при запуске.
+    const saved = initialReads[area].ok && saveJSON(key, value);
     setSaveFailures((previous) => recordSaveResult(previous, area, saved));
     return saved;
-  }, []);
+  }, [initialReads]);
   const persistDocument = useCallback((value: MaterialDoc): boolean => {
     const saved = persist("document", LS_DOC, value);
     if (saved) {
@@ -182,8 +194,9 @@ export default function App() {
     if (user !== initialUser.current) persist("library", LS_USER, user);
   }, [user, persist]);
   // Результат внешней записи необходим для предупреждения об ошибке квоты/доступа.
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { persist("view", LS_VIEW, settings); }, [settings, persist]);
+  useEffect(() => {
+    if (initialReads.view.ok || settings !== initialSettings.current) persist("view", LS_VIEW, settings);
+  }, [settings, persist, initialReads]);
 
   useEffect(() => {
     const onHidden = () => { if (document.visibilityState === "hidden") flushDocument(); };
@@ -316,6 +329,12 @@ export default function App() {
 
   const dragSplit = useRef<{ y: number; s: number; h: number } | null>(null);
   const failedAreas = saveFailureLabels(saveFailures);
+  const unreadAreas = (Object.keys(STORAGE_KEYS) as SaveArea[]).filter((area) => !initialReads[area].ok);
+  const retryReads = () => {
+    const next = { ...readChecks };
+    for (const area of unreadAreas) next[area] = readText(STORAGE_KEYS[area]);
+    setReadChecks(next);
+  };
   const retryFailedSaves = () => {
     // Не трогаем другие ключи: там могут оставаться повреждённые исходные записи.
     if (saveFailures.document) persistDocument(doc);
@@ -328,11 +347,28 @@ export default function App() {
       {pendingImport && (
         <ImportReview report={pendingImport} onCancel={() => setPendingImport(null)} onConfirm={() => { applyImport(pendingImport); setPendingImport(null); }} />
       )}
-      {(documentRecovery !== null || recoveryData !== null || failedAreas.length > 0) && (
+      {(documentRecovery !== null || recoveryData !== null || failedAreas.length > 0 || unreadAreas.length > 0) && (
         <div className="fixed bottom-4 right-4 z-50 flex max-h-[calc(100vh-32px)] w-[min(360px,calc(100vw-32px))] flex-col gap-2 overflow-y-auto">
+          {unreadAreas.length > 0 && (
+            <div role="alert" className="rounded border border-[#df776a] bg-[#2a1d1b] p-3 text-[12px] text-[#ffdfd9] shadow-xl">
+              <p>Не удалось прочитать при запуске: {unreadAreas.map((area) => STORAGE_LABELS[area]).join(", ")}. Запись этих разделов заблокирована до перезагрузки, чтобы не затереть исходные данные. Показаны временные значения.</p>
+              <p className="mt-2">Проверьте доступ и скачайте нужные копии. Перед перезагрузкой сохраните текущие материал и «Мои» в файлы: несохранённые изменения в этой вкладке будут потеряны, настройки вида скачать нельзя.</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button className="btn" onClick={retryReads}>Проверить доступ к данным</button>
+                <button className="btn" onClick={() => download(new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" }), `${slug(doc.name)}.procmat.json`)}>Скачать текущий материал</button>
+                <button className="btn" onClick={() => download(new Blob([JSON.stringify(user, null, 2)], { type: "application/json" }), "procmat-my-library.json")}>Скачать текущие «Мои»</button>
+              </div>
+              <ul className="mt-2">
+                {unreadAreas.map((area) => {
+                  const result = readChecks[area];
+                  return <li key={area}>{STORAGE_LABELS[area]}: {!result.ok ? "доступа нет" : result.value === null ? "запись отсутствует" : <button className="btn" onClick={() => download(new Blob([result.value!], { type: "application/json" }), `procmat-${area}-original.json`)}>Скачать исходные данные</button>}</li>;
+                })}
+              </ul>
+            </div>
+          )}
           {failedAreas.length > 0 && (
             <div role="alert" className="rounded border border-[#df776a] bg-[#2a1d1b] p-3 text-[12px] text-[#ffdfd9] shadow-xl">
-              <p>Браузер не сохранил: {failedAreas.join(", ")}. Данные доступны только в этой вкладке и могут пропасть при закрытии. Скачайте копию или повторите сохранение после освобождения места / разрешения доступа.</p>
+              <p>Браузер не сохранил: {failedAreas.join(", ")}. Данные доступны только в этой вкладке и могут пропасть при закрытии. Скачайте копию или повторите сохранение после освобождения места / разрешения доступа. Разделы с ошибкой чтения при запуске останутся заблокированы до перезагрузки.</p>
               <div className="mt-2 flex flex-wrap gap-2">
                 {saveFailures.document && <button className="btn" onClick={() => download(new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" }), `${slug(doc.name)}.procmat.json`)}>Скачать текущий материал</button>}
                 {saveFailures.library && <button className="btn" onClick={() => download(new Blob([JSON.stringify(user, null, 2)], { type: "application/json" }), "procmat-my-library.json")}>Скачать «Мои»</button>}

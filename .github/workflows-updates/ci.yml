@@ -66,6 +66,7 @@ jobs:
       - run: npm run test:anim -- --restore-doc
       - run: npm run test:anim -- --storage-failures
       - run: npm run test:anim -- --pending-save
+      - run: npm run test:anim -- --read-failures
       - name: Upload screenshot
         if: always()
         uses: actions/upload-artifact@v4

@@ -17,13 +17,22 @@ function defaultStorage(): StorageLike | undefined {
   }
 }
 
+export type StorageRead = { ok: true; value: string | null } | { ok: false };
+
+/** Отсутствующий ключ и недоступное хранилище — разные состояния. */
+export function readText(key: string, storage?: StorageLike): StorageRead {
+  try {
+    const st = storage ?? defaultStorage();
+    return st ? { ok: true, value: st.getItem(key) } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /** Прочитать исходную строку, если хранилище доступно. */
 export function loadText(key: string, storage?: StorageLike): string | null {
-  try {
-    return (storage ?? defaultStorage())?.getItem(key) ?? null;
-  } catch {
-    return null;
-  }
+  const result = readText(key, storage);
+  return result.ok ? result.value : null;
 }
 
 /** Прочитать JSON из хранилища; при любой ошибке вернуть `fallback`. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadJSON, loadText, removeKey, saveJSON, type StorageLike } from "../persist";
+import { loadJSON, loadText, readText, removeKey, saveJSON, type StorageLike } from "../persist";
 
 function fakeStorage(): StorageLike & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -29,6 +29,14 @@ describe("persist", () => {
     expect(loadText("bad", st)).toBe("{не json");
     expect(loadText("нет", st)).toBeNull();
     expect(loadText("bad", { ...st, getItem: () => { throw new Error("blocked"); } })).toBeNull();
+  });
+
+  it("различает отсутствующий ключ, пустую строку и ошибку чтения", () => {
+    const st = fakeStorage();
+    expect(readText("k", st)).toEqual({ ok: true, value: null });
+    st.data.set("k", "");
+    expect(readText("k", st)).toEqual({ ok: true, value: "" });
+    expect(readText("k", { ...st, getItem: () => { throw new Error("blocked"); } })).toEqual({ ok: false });
   });
 
   it("повреждённый JSON → fallback, не исключение", () => {
